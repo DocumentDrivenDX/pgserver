@@ -67,6 +67,11 @@ Use a separate data directory per test worker and keep one server alive per
 worker. See [upstream usage](UPSTREAM-README.md). CI executes this quickstart
 against every built wheel.
 
+## Embedded Go archives
+
+See the [Go module](go/README.md) for reduced PostgreSQL 18 server archives
+built from released wheels.
+
 ## Build and update
 
 The source of truth is `build-versions.json`: versions, trusted source SHA256

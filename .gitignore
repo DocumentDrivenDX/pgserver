@@ -139,3 +139,6 @@ src/pgserver/pginstall
 
 # Generated from verified dependency source archives
 src/pgserver/licenses/
+
+# Reduced Go archives and manifests live in the tag-only release commit.
+/go/assets/
