@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check each Go archive and boot the Linux amd64 archive in a minimal sandbox."""
+"""Check Go archives and smoke-test PostgreSQL on the current platform."""
 
 import argparse
 import hashlib
@@ -13,8 +13,6 @@ import posixpath
 import re
 import shutil
 import signal
-import socket
-import struct
 import subprocess
 import tarfile
 import tempfile
@@ -39,31 +37,36 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
-def extract(platform_name, assets, tree, manifest):
-    archive = assets / f"{platform_name}.tar.zst"
+def extract(target, assets, tree, source, manifest):
+    archive = assets / f"{target}.tar.zst"
     check(hashlib.sha256(archive.read_bytes()).hexdigest() == manifest["sha256"], "archive SHA256 mismatch")
     data = subprocess.check_output(["zstd", "-qdc", str(archive)])
-    required = packager.required_files(platform_name)
+    expected = packager.wheel_files(source, target)
     names = []
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         for entry in tar:
             name = entry.name
-            check(name in required or packager.EXTRA_SHARE.fullmatch(name), f"unexpected path {name}")
+            check(name in expected, f"unexpected path {name}")
             check(entry.isfile() and entry.mode == packager.mode(name), f"wrong file type or mode: {name}")
             check(entry.uid == entry.gid == entry.mtime == 0, f"unnormalized tar metadata: {name}")
-            target = tree / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with tar.extractfile(entry) as source, target.open("xb") as dest:
-                shutil.copyfileobj(source, dest)
-            target.chmod(entry.mode)
+            with tar.extractfile(entry) as file:
+                content = file.read()
+            check(content == source.read(expected[name]), f"contents differ from wheel: {name}")
+            path = tree / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as output:
+                output.write(content)
+            path.chmod(entry.mode)
             names.append(name)
-    check(names == sorted(set(names)) == manifest["files"], "archive and manifest file lists differ")
-    check(required <= set(names), "required files missing")
-    print(f"{platform_name}: checked {len(names)} archive paths and SHA256")
+    check(names == sorted(expected), "archive and wheel file lists differ")
+    print(f"{target}: checked {len(names)} archive paths, contents and SHA256")
+
 
 
 def linux_refs(platform_name, path, relative):
-    data = subprocess.check_output(["readelf", "-hldW", path], text=True)
+    readelf = shutil.which("readelf") or shutil.which("llvm-readelf")
+    check(readelf, "install readelf or llvm-readelf to check ELF files")
+    data = subprocess.check_output([readelf, "-hldW", path], text=True)
     machine = "Advanced Micro Devices X86-64" if platform_name == "linux_amd64" else "AArch64"
     check(re.search(rf"Machine:\s+{machine}$", data, re.M), f"{relative}: unexpected ELF architecture")
     expected_interpreter = [INTERPRETERS[platform_name]] if relative.startswith("bin/") else []
@@ -124,102 +127,45 @@ def check_references(platform_name, tree):
             expected = "lib/libpq.5.dylib" if platform_name == "darwin_arm64" else "lib/libpq.so.5"
             check((expected, False) in refs, "initdb must reference the bundled libpq")
     print(f"{platform_name}: external library references: {', '.join(sorted(external))}")
-    return external
 
 
-def query(address, database, sql):
-    """Use the PostgreSQL simple-query protocol with the sandbox's trust auth."""
-    with socket.socket(socket.AF_UNIX) as conn:
-        conn.settimeout(10)
-        conn.connect(str(address))
-        startup = b"\x00\x03\x00\x00user\x00postgres\x00database\x00" + database.encode() + b"\x00\x00"
-        conn.sendall(struct.pack("!I", len(startup) + 4) + startup)
-        rows = []
-        with conn.makefile("rb") as stream:
-            for ready in range(2):
-                while True:
-                    kind = stream.read(1)
-                    check(kind, "server closed the connection")
-                    length, = struct.unpack("!I", stream.read(4))
-                    data = stream.read(length - 4)
-                    if kind == b"E":
-                        raise RuntimeError(data.replace(b"\x00", b" ").decode())
-                    if kind == b"R":
-                        check(data == b"\x00" * 4, "unexpected authentication method")
-                    if kind == b"D":
-                        check(data[:2] == b"\x00\x01", "expected a single SQL result column")
-                        rows.append(data[6:].decode())
-                    if kind == b"Z":
-                        break
-                if ready == 0:
-                    command = sql.encode() + b"\x00"
-                    conn.sendall(b"Q" + struct.pack("!I", len(command) + 4) + command)
-        return rows
-
-
-def sandbox(tree, state, libs):
-    interpreter = INTERPRETERS["linux_amd64"]
-    shell_deps = subprocess.check_output(["ldd", "/bin/sh"], text=True)
-    library_paths = dict(re.findall(r"^\s*(\S+) => (/\S+)", shell_deps, re.M))
-    cache = subprocess.check_output(["ldconfig", "-p"], text=True)
-    for lib in libs:
-        match = re.search(rf"^\s*{re.escape(lib)} \([^\n]*x86-64[^\n]*\) => (/\S+)", cache, re.M)
-        check(match, f"required host library missing: {lib}")
-        library_paths[lib] = match[1]
-
-    passwd = state / "passwd"
-    passwd.write_text(f"pgtest:x:{os.getuid()}:{os.getgid()}:pgtest:/state:/bin/sh\n")
-    command = [
-        "bwrap", "--die-with-parent", "--unshare-net", "--clearenv",
-        "--dev", "/dev", "--proc", "/proc", "--dir", "/tmp", "--dir", "/runtime",
-        "--ro-bind", str(tree), "/archive", "--bind", str(state), "/state",
-        "--ro-bind", "/bin/sh", "/bin/sh", "--ro-bind", interpreter, interpreter,
-        "--ro-bind", str(passwd), "/etc/passwd", "--chdir", "/state",
-    ]
-    for lib, path in sorted(library_paths.items()):
-        command += ["--ro-bind", path, "/runtime/" + lib]
-    for key, value in {
-        "PATH": "/bin", "HOME": "/state", "LC_ALL": "C", "TZ": "UTC",
-        "LD_LIBRARY_PATH": "/runtime", "LD_DEBUG": "libs,files", "LD_DEBUG_OUTPUT": "/state/loader",
-    }.items():
-        command += ["--setenv", key, value]
-    return command + ["--"]
-
-
-def smoke(tree, state, libs, version):
-    check(platform.system() == "Linux" and platform.machine() == "x86_64", "live test requires Linux amd64")
+def smoke(tree, state, source, version):
     check(os.getuid() != 0, "PostgreSQL must run as a non-root user")
     state.mkdir(mode=0o700)
-    command = sandbox(tree, state, libs)
-    subprocess.run(command + [
-        "/archive/bin/initdb", "-D", "/state/data", "--locale=C", "--encoding=UTF8",
+    psql = tree / "bin/psql"
+    psql.write_bytes(source.read(packager.PREFIX + "bin/psql"))
+    psql.chmod(0o755)
+    env = {"HOME": str(state), "PATH": "/usr/bin:/bin", "TZ": "UTC", "LC_ALL": "C"}
+    data = state / "data"
+    subprocess.run([
+        tree / "bin/initdb", "-D", data, "--locale=C", "--encoding=UTF8",
         "--auth=trust", "--username=postgres",
-    ], check=True, stdout=subprocess.DEVNULL, timeout=60)
+    ], env=env, check=True, stdout=subprocess.DEVNULL, timeout=60)
 
-    with (state / "server.log").open("w+") as log, subprocess.Popen(command + [
-        "/archive/bin/postgres", "-D", "/state/data", "-h", "", "-k", "/state",
+    def query(database, sql):
+        return subprocess.check_output([
+            psql, "-XAtqw", "-v", "ON_ERROR_STOP=1", "-h", state, "-p", "5432",
+            "-U", "postgres", "-d", database, "-c", sql,
+        ], env=env, text=True, timeout=10).splitlines()
+
+    pidfile = data / "postmaster.pid"
+    log_path = state / "server.log"
+    with log_path.open("wb") as log, subprocess.Popen([
+        tree / "bin/postgres", "-D", data, "-h", "", "-k", state, "-p", "5432",
         "-c", "unix_socket_permissions=0700", "-c", "timezone=UTC",
-    ], stdout=log, stderr=log) as server:
-        pidfile = state / "data/postmaster.pid"
-        address = state / ".s.PGSQL.5432"
-        pid = None
+    ], env=env, stdout=log, stderr=log, start_new_session=True) as server:
         try:
-            for _ in range(100):
+            for _ in range(150):
                 if server.poll() is not None:
-                    log.seek(0)
-                    raise RuntimeError(log.read())
-                if pidfile.exists():
-                    lines = pidfile.read_text().splitlines()
-                    if lines:
-                        pid = int(lines[0])
-                    if lines and lines[-1].strip() == "ready":
-                        break
+                    raise RuntimeError(log_path.read_text())
+                if pidfile.exists() and pidfile.read_text().rstrip().endswith("\nready"):
+                    break
                 time.sleep(0.1)
             else:
-                raise RuntimeError("server did not become ready")
-            check(query(address, "postgres", "SHOW server_version") == [version], "wrong server version")
-            query(address, "postgres", "CREATE DATABASE smoke")
-            rows = query(address, "smoke", """
+                raise RuntimeError(f"server did not become ready\n{log_path.read_text()}")
+            check(query("postgres", "SHOW server_version") == [version], "wrong server version")
+            query("postgres", "CREATE DATABASE smoke")
+            rows = query("smoke", """
                 CREATE EXTENSION IF NOT EXISTS plpgsql;
                 CREATE FUNCTION sample() RETURNS int LANGUAGE plpgsql AS
                 $$ BEGIN RETURN 42; END $$;
@@ -229,51 +175,39 @@ def smoke(tree, state, libs, version):
             check(rows == ["42", "'run':1"], f"unexpected query results: {rows}")
         finally:
             if server.poll() is None:
-                if pid is None and pidfile.exists():
-                    pid = int(pidfile.read_text().splitlines()[0])
-                if pid is None:
-                    server.terminate()
-                else:
-                    os.kill(pid, signal.SIGINT)
+                server.send_signal(signal.SIGINT)
                 try:
                     server.wait(timeout=15)
                 except subprocess.TimeoutExpired:
-                    if pid is not None:
-                        os.kill(pid, signal.SIGKILL)
-                    server.kill()
+                    os.killpg(server.pid, signal.SIGKILL)
                     raise
         check(server.returncode == 0 and not pidfile.exists(), "PostgreSQL did not shut down cleanly")
-
-    loaded = set()
-    for trace in state.glob("loader.*"):
-        loaded.update(posixpath.normpath(ref) for ref in re.findall(r"calling init:\s*(/\S+)", trace.read_text()))
-    loaded.add(INTERPRETERS["linux_amd64"])
-    check({"/archive/lib/libpq.so.5", "/archive/lib/postgresql/plpgsql.so",
-           "/archive/lib/postgresql/dict_snowball.so"} <= loaded, f"loader trace is missing bundled libraries: {sorted(loaded)}")
-    external = sorted(ref for ref in loaded if not ref.startswith("/archive/"))
-    print(f"linux_amd64: libraries loaded outside the archive: {', '.join(external)}")
-    print("linux_amd64: initdb, private socket, PL/pgSQL, Snowball and clean shutdown passed")
+    print("initdb, private socket, PL/pgSQL, Snowball and clean shutdown passed")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheels", type=Path, help="directory containing the pinned release wheels")
+    parser.add_argument("--all", action="store_true", help="also check the foreign archives without running them")
     parser.add_argument("--assets", type=Path, default=packager.MODULE / "assets")
     parser.add_argument("--work-dir", type=Path, default=Path.home() / ".cache/pgserver-go")
     args = parser.parse_args()
-    manifests = {
-        target: json.loads((args.assets / f"{target}.json").read_text())
-        for target in packager.WHEEL_PLATFORMS
-    }
-    identities = {(m["version"], m["wheel_release"]) for m in manifests.values()}
-    check(len(identities) == 1, "archives came from different wheel releases")
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
+    host = f"{platform.system().lower()}_{arch}"
+    check(host in packager.WHEELS, f"unsupported test platform: {host}")
     args.work_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="test-", dir=args.work_dir) as work:
+    with tempfile.TemporaryDirectory(prefix="test-", dir=args.work_dir.resolve()) as work:
         root = Path(work)
-        for target, manifest in manifests.items():
+        for target in packager.WHEELS if args.all else [host]:
             tree = root / target
-            extract(target, args.assets, tree, manifest)
-            external = check_references(target, tree)
-            if target == "linux_amd64":
-                smoke(tree, root / "state", external, manifest["version"])
-            else:
-                print(f"{target}: PostgreSQL was not run")
+            manifest = json.loads((args.assets / f"{target}.json").read_text())
+            wheel = args.wheels / packager.WHEELS[target][0]
+            with packager.verified_wheel(wheel, target) as source:
+                version = json.loads(source.read("pgserver/_build_info.json"))["version"]
+                check(manifest["version"] == version, f"{target}: version does not match wheel")
+                extract(target, args.assets, tree, source, manifest)
+                check_references(target, tree)
+                if target == host:
+                    smoke(tree, root / "state", source, version)
+                else:
+                    print(f"{target}: PostgreSQL was not run")

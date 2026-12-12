@@ -6,7 +6,6 @@ import "encoding/json"
 type archiveManifest struct {
 	Version string
 	SHA256  string
-	Files   []string
 }
 
 var manifest = func() archiveManifest {
@@ -25,6 +24,3 @@ func SHA256() string { return manifest.SHA256 }
 
 // Version returns the PostgreSQL server version, such as "18.6".
 func Version() string { return manifest.Version }
-
-// Files returns a copy of the sorted, slash-separated file paths in the archive.
-func Files() []string { return append([]string(nil), manifest.Files...) }
