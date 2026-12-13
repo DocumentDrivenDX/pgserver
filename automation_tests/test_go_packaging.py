@@ -92,6 +92,19 @@ class GoArchiveChecksums(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not been audited for PostgreSQL 18.8"):
                 packager.package(root / name_188, checksums=sums_188, output=out)
 
+    def test_rejects_non_numeric_wheel_versions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            out = root / "out"
+            name = "pgserver_pg18-18.7.0-cp311-cp311-macosx_14_0_arm64.whl"
+            # "PostgreSQL 18.7 files " appears verbatim in THIRD-PARTY.txt, so a
+            # substring check alone would accept this malformed version.
+            digest = _make_wheel(root / name, "darwin_arm64", version="18.7 files")
+            sums = root / "SHA256SUMS"
+            sums.write_text(f"{digest}  {name}\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "invalid PostgreSQL version"):
+                packager.package(root / name, checksums=sums, output=out)
+
     def test_packages_all_three_targets_from_directory_and_checksums(self):
         names = {
             "linux_amd64": "pgserver_pg18-18.7.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",

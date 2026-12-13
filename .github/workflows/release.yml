@@ -185,6 +185,7 @@ jobs:
     needs: [resolve, wheels, smoke, go-archives]
     if: |
       always() &&
+      github.event_name == 'push' &&
       github.ref_type == 'tag' &&
       needs.resolve.result == 'success' &&
       needs.wheels.result == 'success' &&
@@ -238,9 +239,12 @@ jobs:
           if [ "${{ needs.resolve.outputs.major }}" = "18" ]; then
             assets+=(go-assets/*.tar.zst go-assets/*.json)
           fi
-          gh release view "$TAG" -R "$GITHUB_REPOSITORY" || \
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null; then
+            gh release upload "$TAG" "${assets[@]}" -R "$GITHUB_REPOSITORY" --clobber
+          else
             gh release create "$TAG" "${assets[@]}" -R "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          fi
 
   verify-pypi:
     needs: [resolve, publish]

@@ -144,6 +144,8 @@ def check_licenses(source, version):
     third_party = (licenses / "THIRD-PARTY.txt").read_bytes()
     if hashlib.sha256(third_party).hexdigest() != THIRD_PARTY_SHA256:
         raise ValueError("third-party notices do not match the audited PostgreSQL source")
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version):
+        raise ValueError(f"invalid PostgreSQL version: {version!r}")
     if f"PostgreSQL {version} " not in third_party.decode("utf-8"):
         raise ValueError(f"third-party notices have not been audited for PostgreSQL {version}")
 
