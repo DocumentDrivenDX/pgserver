@@ -1,5 +1,5 @@
-Third-party notices for the PostgreSQL 18.6 files distributed by this Go module.
-Paths starting with src/ refer to the PostgreSQL 18.6 source distribution.
+Third-party notices for the PostgreSQL 18.7 files distributed by this Go module.
+Paths starting with src/ refer to the PostgreSQL 18.7 source distribution.
 
 Snowball (stemmers and stop words)
 src/backend/snowball/README identifies the upstream revision. The COPYING file is from
