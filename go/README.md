@@ -18,41 +18,44 @@ files are omitted.
 The module carries the fork's [Apache-2.0 license](LICENSE) and [notice](NOTICE),
 the [PostgreSQL license](licenses/PostgreSQL.txt), and the bundled components'
 [third-party notices](licenses/THIRD-PARTY.txt). The third-party file uses the
-verified PostgreSQL 18.6 source and the upstream licenses referenced there.
+verified PostgreSQL 18.7 source and the upstream licenses referenced there.
 The audit searched copyright, licence, permission and provenance terms in
 source files and headers, then checked build inputs, platform-specific
 fallbacks and symbols in the wheel binaries. Snowball's license comes from
-the revision named in the PostgreSQL source.
+the revision named in the PostgreSQL source. When preparing a new PostgreSQL
+minor release, re-audit `go/licenses/THIRD-PARTY.txt` against the new source
+and update `THIRD_PARTY_SHA256` in `scripts/package-go-archive.py` before
+tagging `pgserver-pg18-vX.Y.Z`.
 
 ## Generate and check
 
-Use the three CPython 3.11 wheels from the
-[PostgreSQL 18.6 wheel release](https://github.com/DocumentDrivenDX/pgserver/releases/tag/pg18.6-pgv0.8.6-r2).
-The wheels use distribution version `18.6.1` and report server version
-`18.6`. The [packager](../scripts/package-go-archive.py) pins the three wheel
-names and SHA-256 digests in source. It can also cross-check the release's
-`SHA256SUMS`. It verifies the module's PostgreSQL license against the wheel
-and checks the digest of the audited third-party notices file.
+For every PostgreSQL 18 release (`pgserver-pg18-vX.Y.Z`), `.github/workflows/release.yml`
+builds the three Go archives (`linux_amd64`, `linux_arm64`, `darwin_arm64`) and
+their `.json` manifests from the three CPython 3.11 wheels it just produced,
+checks all three with `scripts/test-go-archives.py --all` and `go test`, and
+attaches `*.tar.zst`, `*.json`, and `SHA256SUMS` to the GitHub Release.
 
-| Build target | Files | Compressed bytes | Archive SHA-256 |
-| --- | ---: | ---: | --- |
-| Linux amd64 | 631 | 4,385,871 | `c134a40c4ae9ab1fff7a41445acd37aa2ab82938dd221a27effb69ec2844db80` |
-| Linux arm64 | 631 | 4,253,713 | `5f8feab9970dfa567b1b6fb1914c3b234110c8f42698ab72f62c5a75e7aa6cb9` |
-| macOS arm64 | 631 | 3,687,683 | `fc16a9d470a2c64466d3e6b9d8a7d398e12387a8d7d7da2a784038c57270dcb2` |
+The [packager](../scripts/package-go-archive.py) reads the three CPython 3.11
+wheel filenames and SHA-256 digests from the release's `SHA256SUMS` file rather
+than hardcoding release constants in source. It verifies each wheel against
+`SHA256SUMS`, checks the module's `PostgreSQL.txt` against the wheel, verifies
+the SHA-256 of `go/licenses/THIRD-PARTY.txt`, and requires `THIRD-PARTY.txt`
+to name the wheel's PostgreSQL version.
 
-Put the three wheels in a directory under your home folder. Run from the
-repository root with Python and zstd. Packaging fixes archive ordering,
-modes, ownership, timestamps and compression parameters. Use the same zstd
-version for byte-for-byte reproduction (`1.6.0` for the table above).
+To reproduce or check the archives locally, put the three CPython 3.11 wheels
+and `SHA256SUMS` from the release in one directory and run from the repository
+root with Python, zstd, and Go:
 
 ```sh
 wheel_dir="$HOME/.cache/pgserver-go/wheels"
-for wheel in "$wheel_dir/"*.whl; do
-  python3 scripts/package-go-archive.py "$wheel"
-done
+python3 scripts/package-go-archive.py "$wheel_dir"
 python3 scripts/test-go-archives.py "$wheel_dir"
 (cd go && CGO_ENABLED=0 go test ./...)
 ```
+
+Packaging fixes archive ordering, modes, ownership, timestamps and compression
+parameters (`zstd --quiet --single-thread -19`). Use the same zstd version for
+byte-for-byte reproduction.
 
 The archive test verifies the native archive's digest, file list, contents
 and library references. ELF checks use `readelf` or `llvm-readelf`. Mach-O
@@ -60,19 +63,84 @@ checks use `otool` or `llvm-otool`. Run the test as an unprivileged user. It
 starts the native server on a private Unix socket, creates a database and
 runs PL/pgSQL and Snowball queries using the matching wheel's `psql`, then
 checks for clean shutdown. The test-only `psql` stays outside the archive.
-Use `--all` with both inspection tools to check the two foreign archives
-without starting their servers.
+Pass `--all` with both inspection tools installed to check the two foreign
+archives without starting their servers.
 
-## Release layout and downloads
+## Release layout and manual Go module tagging
 
 Keep generated archives and metadata under the ignored `go/assets/`
-directory. Following Truss ADR-013 D3, force-add that directory in a detached
-release commit based on the reviewed source commit. Only the owner-approved
-module tag, of the form `go/v<semver>` (for example, `go/v0.1.0`), should
-point to that release commit. Build assets locally before testing the source
-checkout. The Go proxy distributes a zip for the entire module version, so
-every user downloads all three archives once per version, about 12.3 MB of
-archive data. Each binary embeds only its target archive.
+directory on `main`. Following Truss ADR-013 D3, committing `go/assets/` and
+pushing the Go module tag (`go/v<semver>`, for example `go/v0.1.1`) stays a
+manual owner step on a detached release commit based on the reviewed source
+commit. Only the module tag points to that detached commit; never push it to
+`main`.
+
+After the `pgserver-pg18-vX.Y.Z` release workflow finishes and publishes the
+GitHub Release, run the following exact steps from a clean checkout:
+
+1. Check out the tagged source commit on a detached HEAD:
+
+   ```sh
+   RELEASE_TAG=pgserver-pg18-v18.7.0
+   GO_TAG=go/v0.1.1
+   git fetch origin --tags
+   git checkout --detach "$RELEASE_TAG"
+   git status --short
+   ```
+
+2. Download `SHA256SUMS`, the six Go archive files, and the three CPython 3.11
+   wheels from the GitHub Release, verify all checksums, and copy the archives
+   into `go/assets/`:
+
+   ```sh
+   stage="$HOME/.cache/pgserver-go/$RELEASE_TAG"
+   rm -rf "$stage" go/assets
+   mkdir -p "$stage" go/assets
+   gh release download "$RELEASE_TAG" -R DocumentDrivenDX/pgserver -D "$stage" \
+     --pattern 'SHA256SUMS' \
+     --pattern '*cp311*.whl' \
+     --pattern '*.tar.zst' \
+     --pattern '*.json'
+   grep -E ' (.*cp311.*\.whl|.*\.(tar\.zst|json))$' "$stage/SHA256SUMS" > "$stage/GO_SHA256SUMS"
+   test "$(wc -l < "$stage/GO_SHA256SUMS")" -eq 9
+   (cd "$stage" && sha256sum -c GO_SHA256SUMS)
+   cp "$stage"/*.tar.zst "$stage"/*.json go/assets/
+   ```
+
+3. Verify the downloaded archives against the wheels and test the Go module
+   (add `--all` if both `readelf`/`llvm-readelf` and `otool`/`llvm-otool` are
+   installed):
+
+   ```sh
+   python3 scripts/test-go-archives.py "$stage" --assets go/assets
+   (cd go && CGO_ENABLED=0 go test -v ./...)
+   (cd go && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...)
+   (cd go && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./...)
+   (cd go && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./...)
+   ```
+
+4. Force-add only the six asset files, confirm the staged list, commit on the
+   detached HEAD, and create the annotated Go module tag:
+
+   ```sh
+   git add -f go/assets/*.tar.zst go/assets/*.json
+   git status --short
+   git commit -m "Package PostgreSQL Go archives for $RELEASE_TAG"
+   git tag -a "$GO_TAG" -m "Release $GO_TAG from $RELEASE_TAG"
+   ```
+
+5. Push only the Go module tag, then switch back to `main` and remove the
+   untracked local assets:
+
+   ```sh
+   git push origin "$GO_TAG"
+   git checkout main
+   rm -rf go/assets
+   ```
+
+The Go proxy distributes a zip for the entire module version, so every user
+downloads all three archives once per version, about 12.3 MB of archive data.
+Each binary embeds only its target archive.
 [Go modules reference](https://go.dev/ref/mod#module-zip-files)
 
 ## macOS signatures
