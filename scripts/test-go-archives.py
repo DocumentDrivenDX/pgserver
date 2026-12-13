@@ -62,7 +62,6 @@ def extract(target, assets, tree, source, manifest):
     print(f"{target}: checked {len(names)} archive paths, contents and SHA256")
 
 
-
 def linux_refs(platform_name, path, relative):
     readelf = shutil.which("readelf") or shutil.which("llvm-readelf")
     check(readelf, "install readelf or llvm-readelf to check ELF files")
@@ -187,27 +186,46 @@ def smoke(tree, state, source, version):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("wheels", type=Path, help="directory containing the pinned release wheels")
+    parser.add_argument("wheels", type=Path, help="directory containing the release wheels")
+    parser.add_argument("--checksums", type=Path, help="release SHA256SUMS file (default: <wheels>/SHA256SUMS)")
     parser.add_argument("--all", action="store_true", help="also check the foreign archives without running them")
     parser.add_argument("--assets", type=Path, default=packager.MODULE / "assets")
     parser.add_argument("--work-dir", type=Path, default=Path.home() / ".cache/pgserver-go")
+    parser.add_argument(
+        "--python-tag",
+        default=packager.DEFAULT_PYTHON_TAG,
+        help="CPython wheel tag to select (default: cp311)",
+    )
     args = parser.parse_args()
     arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
     host = f"{platform.system().lower()}_{arch}"
-    check(host in packager.WHEELS, f"unsupported test platform: {host}")
+    check(host in packager.TARGETS, f"unsupported test platform: {host}")
+    checksums = args.checksums or (args.wheels / "SHA256SUMS")
+    wheels_map = packager.load_wheels(checksums, python_tag=args.python_tag)
+    if args.all:
+        missing = set(packager.TARGETS) - wheels_map.keys()
+        check(not missing, f"{checksums}: missing {args.python_tag} wheels for {sorted(missing)}")
+        targets = list(packager.TARGETS)
+    else:
+        check(host in wheels_map, f"{checksums}: missing {args.python_tag} wheel for {host}")
+        targets = [host]
     args.work_dir.mkdir(parents=True, exist_ok=True)
+    versions = set()
     with tempfile.TemporaryDirectory(prefix="test-", dir=args.work_dir.resolve()) as work:
         root = Path(work)
-        for target in packager.WHEELS if args.all else [host]:
+        for target in targets:
             tree = root / target
             manifest = json.loads((args.assets / f"{target}.json").read_text())
-            wheel = args.wheels / packager.WHEELS[target][0]
-            with packager.verified_wheel(wheel, target) as source:
+            name, expected_sha = wheels_map[target]
+            wheel = args.wheels / name
+            with packager.verified_wheel(wheel, name, expected_sha) as source:
                 version = json.loads(source.read("pgserver/_build_info.json"))["version"]
                 check(manifest["version"] == version, f"{target}: version does not match wheel")
+                versions.add(version)
                 extract(target, args.assets, tree, source, manifest)
                 check_references(target, tree)
                 if target == host:
                     smoke(tree, root / "state", source, version)
                 else:
                     print(f"{target}: PostgreSQL was not run")
+    check(len(versions) == 1, f"archives report inconsistent PostgreSQL versions: {sorted(versions)}")
