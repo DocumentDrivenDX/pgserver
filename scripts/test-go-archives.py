@@ -62,8 +62,20 @@ def extract(target, assets, tree, source, manifest):
     print(f"{target}: checked {len(names)} archive paths, contents and SHA256")
 
 
+def llvm_tool(name):
+    """Find a LLVM tool installed outside PATH, e.g. /usr/lib/llvm-18/bin/llvm-otool."""
+    candidates = []
+    for bin_dir in Path("/usr/lib").glob("llvm-*/bin"):
+        tool = bin_dir / name
+        if tool.is_file() and os.access(tool, os.X_OK):
+            match = re.search(r"\d+(?:\.\d+)*$", bin_dir.parent.name)
+            version = tuple(int(part) for part in match.group(0).split(".")) if match else ()
+            candidates.append((version, str(tool)))
+    return max(candidates)[1] if candidates else None
+
+
 def linux_refs(platform_name, path, relative):
-    readelf = shutil.which("readelf") or shutil.which("llvm-readelf")
+    readelf = shutil.which("readelf") or shutil.which("llvm-readelf") or llvm_tool("llvm-readelf")
     check(readelf, "install readelf or llvm-readelf to check ELF files")
     data = subprocess.check_output([readelf, "-hldW", path], text=True)
     machine = "Advanced Micro Devices X86-64" if platform_name == "linux_amd64" else "AArch64"
@@ -87,7 +99,7 @@ def linux_refs(platform_name, path, relative):
 
 
 def mac_refs(path, relative):
-    otool = shutil.which("otool") or shutil.which("llvm-otool")
+    otool = shutil.which("otool") or shutil.which("llvm-otool") or llvm_tool("llvm-otool")
     check(otool, "install otool or llvm-otool to check the Mach-O files")
     header = subprocess.check_output([otool, "-hv", path], text=True)
     check(re.search(r"MH_MAGIC_64\s+ARM64\s", header), f"{relative}: unexpected Mach-O architecture")
