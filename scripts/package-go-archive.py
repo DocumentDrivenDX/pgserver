@@ -29,7 +29,7 @@ WHEELS = {
         "fd42f07982693e16478ed42a297890d142d22250116e08887146e690f0dd2649",
     ),
 }
-THIRD_PARTY_SHA256 = "b7d42a7f3a16967b55ab21380a6272d05112a0959bc08e985747a9e77af24858"
+THIRD_PARTY_SHA256 = "015b38b45e9385caedd1c7c2370e983d524ea6dcf9ef9776bbf6c4e1ac7bf40e"
 SHARE = {
     "extension/plpgsql--1.0.sql",
     "extension/plpgsql.control",
