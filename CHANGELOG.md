@@ -7,6 +7,8 @@
   `HTTPError` responses cleanly in `pending_majors`.
 - Refresh README, CHANGELOG, and NOTICE files, and optimize `tests/test_pgserver.py` (session
   template `pgdata`, SQLAlchemy engine/connection disposal, and `spawn` multiprocessing).
+- Fix `src/pgserver/_commands.py` to use `removesuffix('.exe')` so `ecpg`, `pg_restore`, and
+  `pg_upgrade` are exported without truncation.
 
 ## 18.7.0
 - Published `pgserver-pg18` `18.7.0` (PostgreSQL 18.7, pgvector 0.8.6) to PyPI and GitHub Releases
