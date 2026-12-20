@@ -329,7 +329,7 @@ def test_no_conflict(template_pgdata):
         _kill_server(pid2)
 
 
-def _reuse_deleted_datadir(prefix: str, template_pgdata: Path):
+def _reuse_deleted_datadir(prefix: str):
     """ test common scenario where we repeatedly delete the datadir and start a new server on it """
     """ NB: currently this test is not reproducing the problem """
     # one can reproduce the problem by running the following in a loop:
@@ -340,12 +340,10 @@ def _reuse_deleted_datadir(prefix: str, template_pgdata: Path):
     server_processes = []
     shmem_ids = []
 
-    num_tries = 2
+    num_tries = 3
     try:
         for attempt in range(num_tries):
             assert not pgdata.exists()
-            if attempt == 0:
-                _copy_pgdata(template_pgdata, pgdata)
 
             queue_from_child = _MP_CTX.Queue()
             child = _MP_CTX.Process(target=_start_server_in_separate_process, args=(pgdata, None, queue_from_child, None))
@@ -356,8 +354,8 @@ def _reuse_deleted_datadir(prefix: str, template_pgdata: Path):
             server_proc = psutil.Process(curr_pid)
             assert server_proc.is_running()
             if attempt > 0:
-                assert curr_pid != server_processes[0].pid
-                assert not server_processes[0].is_running()
+                assert curr_pid != server_processes[-1].pid
+                assert not server_processes[-1].is_running()
             server_processes.append(server_proc)
             postmaster = pgserver.utils.PostmasterInfo.read_from_pgdata(pgdata)
 
@@ -393,17 +391,17 @@ def _reuse_deleted_datadir(prefix: str, template_pgdata: Path):
 
     shutil.rmtree(tmpdir)
 
-def test_reuse_deleted_datadir_short(template_pgdata):
+def test_reuse_deleted_datadir_short():
     """ test that new server starts normally on same datadir after datadir is deleted
     """
-    _reuse_deleted_datadir('short_prefix', template_pgdata)
+    _reuse_deleted_datadir('short_prefix')
 
-def test_reuse_deleted_datadir_long(template_pgdata):
+def test_reuse_deleted_datadir_long():
     """ test that new server starts normally on same datadir after datadir is deleted
     """
     long_prefix = '_'.join(['long_prefix'] + ['1234567890']*12)
     assert len(long_prefix) > 120
-    _reuse_deleted_datadir(long_prefix, template_pgdata)
+    _reuse_deleted_datadir(long_prefix)
 
 def test_multiprocess_shared(template_pgdata):
     """ Test that multiple processes can share the same server.

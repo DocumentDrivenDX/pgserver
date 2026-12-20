@@ -12,11 +12,13 @@
 - Published `pgserver-pg18` `18.7.0` (PostgreSQL 18.7, pgvector 0.8.6) to PyPI and GitHub Releases
   (`pgserver-pg18-v18.7.0`) for Linux x86_64/aarch64 and macOS arm64, CPython 3.11-3.14, with
   build provenance attestations.
-- Added reduced PostgreSQL 18 embedded Go archives (`github.com/DocumentDrivenDX/pgserver/go`,
-  tags `go/v0.1.0` and `go/v0.1.1`) built, verified, attested, and attached by the release workflow.
+- Automated reduced PostgreSQL 18 embedded Go archive builds in the release workflow
+  (`github.com/DocumentDrivenDX/pgserver/go`, tag `go/v0.1.1` for PostgreSQL 18.7).
 - PRs run Linux-only CI; macOS wheels are built only by the release workflow.
 
 ## 18.6.1 / 17.11.1 / 16.15.1
 - GitHub Release wheels for PostgreSQL 18.6, 17.11 and 16.15 with pgvector 0.8.6
   (Linux x86_64/aarch64, macOS arm64, CPython 3.10-3.13). Tags `pg18.6-pgv0.8.6-r2`,
   `pg17.11-pgv0.8.6-r1`, `pg16.15-pgv0.8.6-r1`.
+- Added reduced PostgreSQL 18.6 embedded Go archives (`github.com/DocumentDrivenDX/pgserver/go`,
+  tag `go/v0.1.0`).

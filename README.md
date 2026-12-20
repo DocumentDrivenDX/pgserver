@@ -16,7 +16,7 @@ The minor release pins below are maintained from the official
 | 17.12 | `pgserver-pg17` | `17.12.0` | 0.8.6 |
 | 18.7 | `pgserver-pg18` | `18.7.0` | 0.8.6 |
 
-Wheels are built for **Linux x86_64**, **Linux aarch64** (manylinux_2_17) and
+Wheels are built for **Linux x86_64**, **Linux aarch64** (manylinux_2_27 / manylinux_2_28) and
 **macOS arm64** (macOS 14+), CPython 3.11-3.14. Intel macOS and Windows are not
 built. The product tests run in CI on Linux for each major; macOS wheels are
 built and tested by the release workflow only.
