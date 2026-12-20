@@ -3,7 +3,7 @@
   "sha256": "19c2dc7d8520e10532d082b43c36c4d2dcc6cd9e40506c6f598e7338f84bbde7",
   "distribution": "pgserver-pg18",
   "package_version": "18.7.0",
-  "release_tag": "pg18.7-pgv0.8.6",
+  "release_tag": "pgserver-pg18-v18.7.0",
   "pgvector_version": "0.8.6",
   "postgres_major": "18"
 }

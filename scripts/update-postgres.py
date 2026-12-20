@@ -56,8 +56,10 @@ def pending_majors(config):
     for major, entry in config['postgres'].items():
         url = f"https://pypi.org/pypi/{entry['distribution']}/{entry['package_version']}/json"
         try:
-            fetch(url).close()
+            with fetch(url):
+                pass
         except urllib.error.HTTPError as error:
+            error.close()
             if error.code != 404:
                 raise
             pending.append(major)
@@ -75,9 +77,10 @@ def update_config(config, latest, checksum):
             raise ValueError(f'Refusing downgrade {previous} -> {version}')
         if version == previous:
             continue
+        package_version = version + '.0'
         entry.update(version=version, sha256=checksum(version),
-                     package_version=version + '.0',
-                     release_tag=f"pg{version}-pgv{result['pgvector']['version']}")
+                     package_version=package_version,
+                     release_tag=f"{entry['distribution']}-v{package_version}")
         changed.append(major)
     return result, changed
 
@@ -99,8 +102,10 @@ def save_config(root, config):
     readme = root / 'README.md'
     readme_text = readme.read_text()
     for major, entry in config['postgres'].items():
-        readme_text = re.sub(r'^\| ' + major + r'\.\d+ \|.*$',
+        readme_text, count = re.subn(r'^\| ' + major + r'\.\d+ \|.*$',
             f"| {entry['version']} | `{entry['distribution']}` | `{entry['package_version']}` | {vector['version']} |", readme_text, flags=re.M)
+        if count != 1:
+            raise ValueError(f'Missing README version row for PostgreSQL {major}')
     # Validation is complete before any repository file is written.
     (root / 'build-versions.json').write_text(json.dumps(config, indent=2) + '\n')
     makefile.write_text(text)

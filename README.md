@@ -8,7 +8,7 @@ full Lakebase feature parity.
 ## Versions and platforms
 
 The minor release pins below are maintained from the official
-[PostgreSQL version table](https://www.postgresql.org/support/versioning/), are:
+[PostgreSQL version table](https://www.postgresql.org/support/versioning/):
 
 | PostgreSQL | Python distribution | Distribution version | pgvector |
 | --- | --- | --- | --- |
@@ -16,7 +16,7 @@ The minor release pins below are maintained from the official
 | 17.12 | `pgserver-pg17` | `17.12.0` | 0.8.6 |
 | 18.7 | `pgserver-pg18` | `18.7.0` | 0.8.6 |
 
-Wheels are built for **Linux x86_64**, **Linux aarch64** (manylinux_2_17) and
+Wheels are built for **Linux x86_64**, **Linux aarch64** (manylinux_2_27 / manylinux_2_28) and
 **macOS arm64** (macOS 14+), CPython 3.11-3.14. Intel macOS and Windows are not
 built. The product tests run in CI on Linux for each major; macOS wheels are
 built and tested by the release workflow only.
@@ -28,22 +28,25 @@ each other's files. Ordinary wheel installation does not compile PostgreSQL.
 
 ## Install
 
-From the next release, from PyPI (pick one major):
+`pgserver-pg18` is published on PyPI:
 
 ```sh
-pip install pgserver-pg18   # or pgserver-pg17 / pgserver-pg16
+pip install pgserver-pg18
 ```
 
-Until then, install the current wheels from the GitHub Releases:
+It is also available on GitHub Releases (`pgserver-pg18-v18.7.0`).
+`pgserver-pg17` and `pgserver-pg16` will install from PyPI once tagged
+(`pgserver-pg17-v17.12.0` / `pgserver-pg16-v16.16.0`); until then, install their
+latest pre-PyPI wheels from GitHub Releases:
 
 ```sh
-pip install pgserver-pg18 \
-  --find-links https://github.com/DocumentDrivenDX/pgserver/releases/expanded_assets/pg18.6-pgv0.8.6-r2
-# pg17: .../expanded_assets/pg17.11-pgv0.8.6-r1   pg16: .../expanded_assets/pg16.15-pgv0.8.6-r1
+pip install pgserver-pg17 \
+  --find-links https://github.com/DocumentDrivenDX/pgserver/releases/expanded_assets/pg17.11-pgv0.8.6-r1
+# pg16: .../expanded_assets/pg16.15-pgv0.8.6-r1
 ```
 
 Each release also lists `SHA256SUMS`. A wheel can be installed directly from its
-asset URL too. Release tags for the existing wheels are recorded in
+asset URL too. Release tags (`pgserver-pgNN-vX.Y.Z`) are recorded in
 `build-versions.json`.
 
 ## Quickstart
@@ -96,8 +99,11 @@ The `release` workflow runs only on a tag named `pgserver-pgNN-vX.Y.Z` (the
 version must equal `package_version` in `build-versions.json`). It builds the
 twelve wheels for that major, runs the product tests and the README quickstart,
 smoke-tests the built wheel in a fresh venv, publishes to PyPI with trusted
-publishing and creates a GitHub Release with the wheels and `SHA256SUMS`. A manual
-dispatch runs the build and smoke tests only (`dry_run` defaults to true).
+publishing and creates a GitHub Release with the wheels and `SHA256SUMS`. For
+PostgreSQL 18, it also builds, verifies, attests, and attaches the three reduced
+Go archives (`*.tar.zst`, `*.json`); see [go/README.md](go/README.md) for the
+manual `go/v<semver>` tag step. A manual dispatch runs the build and smoke tests
+only (`dry_run` defaults to true).
 
 ### Automatic minor release updates
 
