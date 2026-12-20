@@ -9,21 +9,21 @@
       "sha256": "3e930f3366f675ab26e873d16201201f8e9b6d9bc13686e4465380271145ea2d",
       "distribution": "pgserver-pg16",
       "package_version": "16.16.0",
-      "release_tag": "pg16.16-pgv0.8.6"
+      "release_tag": "pgserver-pg16-v16.16.0"
     },
     "17": {
       "version": "17.12",
       "sha256": "b46f61048797e9cf1728dd4ac459831f5126c4745581f729500541c86e59a8ac",
       "distribution": "pgserver-pg17",
       "package_version": "17.12.0",
-      "release_tag": "pg17.12-pgv0.8.6"
+      "release_tag": "pgserver-pg17-v17.12.0"
     },
     "18": {
       "version": "18.7",
       "sha256": "19c2dc7d8520e10532d082b43c36c4d2dcc6cd9e40506c6f598e7338f84bbde7",
       "distribution": "pgserver-pg18",
       "package_version": "18.7.0",
-      "release_tag": "pg18.7-pgv0.8.6"
+      "release_tag": "pgserver-pg18-v18.7.0"
     }
   }
 }

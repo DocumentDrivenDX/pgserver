@@ -1,9 +1,19 @@
 # Changelog
 
 ## Unreleased
-- Release workflow publishes `pgserver-pg16`, `pgserver-pg17` and `pgserver-pg18` to PyPI
-  (trusted publishing) on a `pgserver-pgNN-vX.Y.Z` tag. Wheels now target CPython 3.11-3.14
-  (3.10 dropped). Existing 16.15.1 / 17.11.1 / 18.6.1 wheels can be backfilled to PyPI unchanged.
+- Pending PyPI / GitHub Release tags for `pgserver-pg17` (`17.12.0`) and `pgserver-pg16` (`16.16.0`).
+- Align `release_tag` metadata with `pgserver-pgNN-vX.Y.Z`, validate it in the release workflow,
+  fail closed if a README version row is missing in `scripts/update-postgres.py`, and close
+  `HTTPError` responses cleanly in `pending_majors`.
+- Refresh README, CHANGELOG, and NOTICE files, and optimize `tests/test_pgserver.py` (session
+  template `pgdata`, SQLAlchemy engine/connection disposal, and `spawn` multiprocessing).
+
+## 18.7.0
+- Published `pgserver-pg18` `18.7.0` (PostgreSQL 18.7, pgvector 0.8.6) to PyPI and GitHub Releases
+  (`pgserver-pg18-v18.7.0`) for Linux x86_64/aarch64 and macOS arm64, CPython 3.11-3.14, with
+  build provenance attestations.
+- Added reduced PostgreSQL 18 embedded Go archives (`github.com/DocumentDrivenDX/pgserver/go`,
+  tags `go/v0.1.0` and `go/v0.1.1`) built, verified, attested, and attached by the release workflow.
 - PRs run Linux-only CI; macOS wheels are built only by the release workflow.
 
 ## 18.6.1 / 17.11.1 / 16.15.1

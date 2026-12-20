@@ -55,11 +55,14 @@ jobs:
           if os.environ['REF_TYPE'] == 'tag':
               m = re.fullmatch(r'pgserver-pg(1[678])-v(\d+\.\d+\.\d+)', os.environ['REF_NAME'])
               if not m:
-                  raise SystemExit('Tag must look like pgserver-pg18-v18.6.1')
+                  raise SystemExit('Tag must look like pgserver-pg18-v18.7.0')
               major, tag_version = m.groups()
               if config['postgres'][major]['package_version'] != tag_version:
                   raise SystemExit(f"Tag version {tag_version} != build-versions.json package_version "
                                    f"{config['postgres'][major]['package_version']}")
+              if config['postgres'][major]['release_tag'] != os.environ['REF_NAME']:
+                  raise SystemExit(f"Tag {os.environ['REF_NAME']} != build-versions.json release_tag "
+                                   f"{config['postgres'][major]['release_tag']}")
           else:
               major = os.environ['INPUT_MAJOR']
               if os.environ['BACKFILL'] != 'none':
