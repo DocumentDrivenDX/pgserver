@@ -1,4 +1,4 @@
-"""Regression tests for seven PostgresServer defects (see CHANGELOG):
+"""Regression tests for eight PostgresServer defects (see CHANGELOG):
 
 1. psql() must raise on a failing SQL statement instead of succeeding silently, even when
    a user startup file (psqlrc) turns ON_ERROR_STOP off.
@@ -17,6 +17,8 @@
     any parent directory.
 7. The unix-socket connection URI must carry the server's port, so clients reach this
     server's socket (.s.PGSQL.<port>) even when the server does not run on the default port.
+8. On macOS a missing root-startup system user must raise a clear error telling the
+   operator to create it, instead of failing with FileNotFoundError from `useradd`.
 """
 import os
 import platform
@@ -417,3 +419,28 @@ def test_unix_socket_uri_includes_port(tmp_path):
     tcp_lines = ['99999999', str(tmp_path / 'pgdata'), '0', '5433', '', 'localhost', '', 'ready']
     tcp_info = PostmasterInfo(tcp_lines)
     assert tcp_info.get_uri(database='testdb') == 'postgresql://postgres:@localhost:5433/testdb'
+
+
+def test_missing_user_on_macos_raises_instead_of_calling_useradd(monkeypatch):
+    """On macOS a missing server system user must give a clear instruction to
+    create it, not fail with a bare FileNotFoundError from the absent `useradd`."""
+    import pwd
+    import pgserver.utils as utils_mod
+
+    def no_such_user(name):
+        raise KeyError(name)
+
+    monkeypatch.setattr(pwd, 'getpwnam', no_such_user)
+    monkeypatch.setattr(utils_mod.platform, 'system', lambda: 'Darwin')
+
+    def forbid_subprocess(*args, **kwargs):
+        raise AssertionError(f"must not attempt to create users on macOS: {args}")
+
+    monkeypatch.setattr(utils_mod.subprocess, 'run', forbid_subprocess)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        utils_mod.ensure_user_exists('pgserver_absent_user_fixture')
+
+    message = str(excinfo.value)
+    assert 'pgserver_absent_user_fixture' in message
+    assert 'create' in message.lower()
