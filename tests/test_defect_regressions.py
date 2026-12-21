@@ -17,9 +17,13 @@
     any parent directory.
 7. The unix-socket connection URI must carry the server's port, so clients reach this
     server's socket (.s.PGSQL.<port>) even when the server does not run on the default port.
+8. The pgvector make target must point at the extension module where pgvector actually
+    installs it (lib/postgresql/vector with the platform suffix), so an up-to-date build
+    is not rebuilt on every make.
 """
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -417,3 +421,42 @@ def test_unix_socket_uri_includes_port(tmp_path):
     tcp_lines = ['99999999', str(tmp_path / 'pgdata'), '0', '5433', '', 'localhost', '', 'ready']
     tcp_info = PostmasterInfo(tcp_lines)
     assert tcp_info.get_uri(database='testdb') == 'postgresql://postgres:@localhost:5433/testdb'
+
+
+def test_pgvector_make_target_skips_up_to_date_build(tmp_path):
+    """make pgvector must be a no-op once lib/postgresql/vector.<suffix> exists."""
+    repo_root = Path(__file__).resolve().parents[1]
+    makefile_text = (repo_root / 'pgbuild' / 'Makefile').read_text()
+    tag = re.search(r'^PGVECTOR_TAG\s*\?=\s*(\S+)', makefile_text, re.M).group(1)
+    version = re.search(r'^POSTGRES_VERSION\s*\?=\s*(\S+)', makefile_text, re.M).group(1)
+
+    # Recreate only the file layout make needs to consider everything current:
+    # INSTALL_PREFIX resolves to <tmp>/src/pgserver/pginstall relative to the copied
+    # Makefile in <tmp>/pgbuild, and stamps are touched in dependency order.
+    build_dir = tmp_path / 'pgbuild'
+    install_prefix = tmp_path / 'src' / 'pgserver' / 'pginstall'
+    build_dir.mkdir()
+    shutil.copy(repo_root / 'pgbuild' / 'Makefile', build_dir / 'Makefile')
+    suffix = '.dylib' if platform.system() == 'Darwin' else '.so'
+    stamps = [
+        build_dir / f'postgresql-{version}.tar.gz',
+        build_dir / f'pgvector-{tag}' / 'Makefile',
+        build_dir / f'postgresql-{version}' / 'configure',
+        build_dir / f'postgresql-{version}' / 'config.status',
+        build_dir / f'postgresql-{version}' / 'src' / 'bin' / 'initdb' / 'initdb',
+        install_prefix / 'bin' / 'postgres',
+        install_prefix / 'lib' / 'postgresql' / f'vector{suffix}',
+    ]
+    for stamp in stamps:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+
+    result = subprocess.run(
+        ['make', 'MAKE=echo', 'pgvector'], cwd=build_dir, capture_output=True, text=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    # With MAKE=echo any executed recipe would print its pgvector build commands;
+    # an up-to-date tree must run none of them.
+    assert 'OPTFLAGS' not in output
+    assert 'PG_CONFIG' not in output
