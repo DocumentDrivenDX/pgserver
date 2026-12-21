@@ -8,8 +8,6 @@
 - Pin exact data-directory matching for leftover-server cleanup in regression tests: a server
   on a prefix-similar directory (e.g. `/tmp/pg-example-old`) is never killed as a leftover of
   `/tmp/pg-example`.
-- Record the cleanup behavior changed in PR #8: a handle from `get_server()` that was never
-  cleaned up used to keep its server running until the process exits; it no longer does.
 - Keep shared PostgreSQL servers usable until the last handle closes, and discard
   stale handle PIDs left by killed processes during cleanup.
 - Pending PyPI / GitHub Release tags for `pgserver-pg17` (`17.12.0`) and `pgserver-pg16` (`16.16.0`).
