@@ -125,7 +125,12 @@ class PostmasterInfo:
             database = user
 
         if self.socket_dir is not None:
-            return f"postgresql://{user}:@/{database}?host={quote(str(self.socket_dir), safe='/')}"
+            host = f"?host={quote(str(self.socket_dir), safe='/')}"
+            if self.port is not None:
+                # Without the port, clients connect to the default-port socket
+                # (.s.PGSQL.5432) instead of this server's socket.
+                host += f"&port={self.port}"
+            return f"postgresql://{user}:@/{database}{host}"
         elif self.port is not None:
             assert self.hostname is not None
             return f"postgresql://{user}:@{self.hostname}:{self.port}/{database}"
