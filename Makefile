@@ -1,5 +1,6 @@
 .DEFAULT_GOAL := build
-.PHONY: build wheel install-wheel install-dev clean test
+.PHONY: build wheel install-wheel install-dev clean test check-comments
+COMMENT_BASE ?= origin/main
 
 build:
 	$(MAKE) -C pgbuild all
@@ -20,3 +21,6 @@ clean:
 
 test:
 	python -m pytest tests/
+
+check-comments:
+	uv run --script skills/helix/scripts/check-comments.py --base $(COMMENT_BASE)

@@ -1,4 +1,4 @@
-"""Regression tests for PostgresServer defects (see CHANGELOG):
+"""Regression tests for ten PostgresServer defects (see CHANGELOG):
 
 1. psql() must raise on a failing SQL statement instead of succeeding silently, even when
    a user startup file (psqlrc) turns ON_ERROR_STOP off.
@@ -17,15 +17,23 @@
     any parent directory.
 7. The unix-socket connection URI must carry the server's port, so clients reach this
     server's socket (.s.PGSQL.<port>) even when the server does not run on the default port.
-8. On macOS a missing root-startup system user must raise a clear error telling the
+8. Delete cleanup must not remove PGDATA while postgres processes are still alive after a
+    failed stop; it keeps the directory and warns instead.
+9. On macOS a missing root-startup system user must raise a clear error telling the
    operator to create it, instead of failing with FileNotFoundError from `useradd`.
+10. The pgvector make target must point at the extension module where pgvector actually
+    installs it (lib/postgresql/vector with the platform suffix), so an up-to-date build
+    is not rebuilt on every make.
 """
+import contextlib
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import types
 from pathlib import Path
 from urllib.parse import quote
@@ -419,6 +427,158 @@ def test_unix_socket_uri_includes_port(tmp_path):
     tcp_lines = ['99999999', str(tmp_path / 'pgdata'), '0', '5433', '', 'localhost', '', 'ready']
     tcp_info = PostmasterInfo(tcp_lines)
     assert tcp_info.get_uri(database='testdb') == 'postgresql://postgres:@localhost:5433/testdb'
+
+
+def test_pgvector_make_target_skips_up_to_date_build(tmp_path):
+    """make pgvector must be a no-op once lib/postgresql/vector.<suffix> exists."""
+    if platform.system() == 'Windows' or shutil.which('make') is None:
+        pytest.skip('this test drives GNU make, which is not available here')
+    repo_root = Path(__file__).resolve().parents[1]
+    makefile_text = (repo_root / 'pgbuild' / 'Makefile').read_text()
+    tag = re.search(r'^PGVECTOR_TAG\s*\?=\s*(\S+)', makefile_text, re.M).group(1)
+    version = re.search(r'^POSTGRES_VERSION\s*\?=\s*(\S+)', makefile_text, re.M).group(1)
+
+    # Recreate only the file layout make needs to consider everything current:
+    # INSTALL_PREFIX resolves to <tmp>/src/pgserver/pginstall relative to the copied
+    # Makefile in <tmp>/pgbuild, and stamps are touched in dependency order.
+    build_dir = tmp_path / 'pgbuild'
+    install_prefix = tmp_path / 'src' / 'pgserver' / 'pginstall'
+    build_dir.mkdir()
+    shutil.copy(repo_root / 'pgbuild' / 'Makefile', build_dir / 'Makefile')
+    suffix = '.dylib' if platform.system() == 'Darwin' else '.so'
+    stamps = [
+        build_dir / f'postgresql-{version}.tar.gz',
+        build_dir / f'pgvector-{tag}.tar.gz',
+        build_dir / f'pgvector-{tag}' / 'Makefile',
+        build_dir / f'postgresql-{version}' / 'configure',
+        build_dir / f'postgresql-{version}' / 'config.status',
+        build_dir / f'postgresql-{version}' / 'src' / 'bin' / 'initdb' / 'initdb',
+        install_prefix / 'bin' / 'postgres',
+        install_prefix / 'lib' / 'postgresql' / f'vector{suffix}',
+    ]
+    for stamp in stamps:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+
+    result = subprocess.run(
+        ['make', 'MAKE=echo', 'pgvector'], cwd=build_dir, capture_output=True, text=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    # With MAKE=echo any executed recipe would print its pgvector build commands;
+    # an up-to-date tree must run none of them.
+    assert 'OPTFLAGS' not in output
+    assert 'PG_CONFIG' not in output
+
+
+class _StubProcess:
+    """Stand-in for a postgres process whose behaviour the test scenario configures."""
+    def __init__(self, pid : int, *, zombie : bool = False, exits_on_kill : bool = False,
+                 kill_error : Exception = None):
+        self.pid = pid
+        self.zombie = zombie
+        self.exits_on_kill = exits_on_kill
+        self.kill_error = kill_error
+        self.kill_calls = 0
+    def is_running(self) -> bool:
+        return True
+    def status(self) -> str:
+        return psutil.STATUS_ZOMBIE if self.zombie else 'running'
+    def terminate(self):
+        pass
+    def wait(self, timeout):
+        raise psutil.TimeoutExpired('postgres', timeout)
+    def kill(self):
+        self.kill_calls += 1
+        if self.kill_error is not None:
+            raise self.kill_error
+    def has_exited(self) -> bool:
+        # A process counts as gone once it was successfully signalled and is configured
+        # to exit; a zombie has already exited and only awaits reaping by its parent.
+        return self.exits_on_kill and self.kill_error is None
+
+
+SCENARIOS = {
+    # Neither process ever exits: PGDATA must be kept.
+    'survivors_never_exit': dict(zombie=False, exits_on_kill=False, kill_error=None),
+    # The kill fallback works: survivors are killed, then they exit and deletion proceeds.
+    'survivors_exited_after_kill': dict(zombie=False, exits_on_kill=True, kill_error=None),
+    # Exited but unreaped: a zombie must not block deletion.
+    'zombie_survivor_does_not_block': dict(zombie=True, exits_on_kill=False, kill_error=None),
+    # Killing is refused and the process stays: PGDATA must be kept.
+    'kill_access_denied': dict(zombie=False, exits_on_kill=False,
+                               kill_error=psutil.AccessDenied(pid=4242, name='postgres')),
+}
+
+
+@pytest.mark.parametrize('scenario', sorted(SCENARIOS))
+def test_delete_cleanup_pgdata_removal_tracks_live_processes(tmp_path, monkeypatch, caplog, scenario):
+    """Delete cleanup removes PGDATA only when no postgres process is left alive.
+
+    Survivors of a failed stop are force-killed, and once they exit the deletion proceeds;
+    a process that exited but is not yet reaped (zombie) does not block deletion; a survivor
+    whose state cannot be verified (kill refused, AccessDenied) keeps PGDATA.
+    """
+    expect_deleted = scenario in ('survivors_exited_after_kill', 'zombie_survivor_does_not_block')
+
+    pgdata = tmp_path / 'pgdata'
+    pgdata.mkdir()
+
+    removed = []
+    options = SCENARIOS[scenario]
+    postmaster = _StubProcess(4242, **options)
+    backend = _StubProcess(4343, **options)
+    postmaster.children = lambda recursive=True: [backend]
+
+    def fake_pg_ctl(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args)
+
+    wait_calls = []
+    def fake_wait_procs(procs, timeout=None):
+        wait_calls.append([p.pid for p in procs])
+        if len(wait_calls) == 1:
+            # First wait: nothing has exited yet.
+            return [], list(procs)
+        # Later waits: whichever processes were successfully signalled and exit are gone.
+        return [], [p for p in procs if not p.has_exited()]
+
+    monkeypatch.setattr(postgres_server_mod, 'pg_ctl', fake_pg_ctl)
+    monkeypatch.setattr(postgres_server_mod.psutil, 'wait_procs', fake_wait_procs)
+    monkeypatch.setattr(shutil, 'rmtree', lambda path, *args, **kwargs: removed.append(path))
+
+    class Dummy:
+        pass
+
+    dummy = Dummy()
+    dummy.pgdata = pgdata
+    dummy.system_user = None
+    dummy.cleanup_mode = 'delete'
+    dummy._closed = False
+    dummy._owner_pid = os.getpid()
+    dummy._handle_key = (pgdata, os.getpid())
+    dummy._thread_lock = threading.Lock()
+    dummy._lock = contextlib.nullcontext()
+    dummy._handles = {dummy._handle_key: [dummy]}
+    dummy.global_process_id_list = types.SimpleNamespace(
+        get=lambda: [os.getpid()], put=lambda pids: None)
+    dummy._postmaster_info = types.SimpleNamespace(process=postmaster, socket_dir=None)
+
+    postgres_server_mod.PostgresServer._cleanup(dummy)
+
+    # Both the postmaster and its captured backend were signalled as survivors.
+    assert postmaster.kill_calls >= 1
+    assert backend.kill_calls >= 1
+
+    if expect_deleted:
+        assert removed == [str(pgdata)], \
+            f'deletion must proceed once no live process remains: {removed}'
+        assert not any('did not exit' in record.message for record in caplog.records)
+    else:
+        assert not removed, \
+            f'PGDATA was deleted while a postgres process was still alive: {removed}'
+        assert pgdata.exists()
+        assert any('did not exit' in record.message for record in caplog.records), \
+            'cleanup must warn when it keeps PGDATA because processes survived'
 
 
 def test_missing_user_on_macos_raises_instead_of_calling_useradd(monkeypatch):
