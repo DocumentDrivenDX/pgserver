@@ -1,4 +1,4 @@
-"""Regression tests for eight PostgresServer defects (see CHANGELOG):
+"""Regression tests for PostgresServer defects (see CHANGELOG):
 
 1. psql() must raise on a failing SQL statement instead of succeeding silently, even when
    a user startup file (psqlrc) turns ON_ERROR_STOP off.
@@ -444,3 +444,13 @@ def test_missing_user_on_macos_raises_instead_of_calling_useradd(monkeypatch):
     message = str(excinfo.value)
     assert 'pgserver_absent_user_fixture' in message
     assert 'create' in message.lower()
+
+
+def test_postgres_bin_path_is_exported_from_package():
+    """UPSTREAM-README documents `pgserver.POSTGRES_BIN_PATH` as part of the caller API,
+    so the attribute must be reachable from the package itself, not only from the
+    private `_commands` module."""
+    import pgserver._commands as commands_mod
+
+    assert hasattr(pgserver, 'POSTGRES_BIN_PATH')
+    assert pgserver.POSTGRES_BIN_PATH == commands_mod.POSTGRES_BIN_PATH
