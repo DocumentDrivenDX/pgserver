@@ -16,6 +16,8 @@ import datetime
 from sqlalchemy_utils import database_exists, create_database
 import logging
 import os
+import sys
+import time
 
 _MP_CTX = mp.get_context("spawn")
 
@@ -276,6 +278,48 @@ def test_stale_postmaster(template_pgdata):
         finally:
             _kill_server(pid)
             _kill_server(pid2)
+
+
+def test_reused_postmaster_pid_not_attached_or_signalled(template_pgdata):
+    """ A postmaster.pid file left behind by a crashed server may hold a pid the OS has
+        reused for an unrelated process. pgserver must verify the process identity before
+        attaching or signalling: it should remove the stale pid file, start a fresh server,
+        and leave the unrelated process (here a test-owned child) alone.
+    """
+    if platform.system() != 'Windows' and os.geteuid() == 0:
+        pytest.skip("This test is not run as root on Linux.")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _copy_pgdata(template_pgdata, tmpdir)
+        # An unrelated live process owned by this test stands in for a reused pid.
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])
+        try:
+            pgdata = Path(tmpdir).resolve()
+            fake_lines = [
+                str(child.pid),          # pid: the test-owned child, not a postmaster
+                str(pgdata),             # pgdata
+                str(int(time.time())),   # start_time: recent, so only the name check rejects it
+                '',                      # port
+                str(pgdata),             # socket_dir
+                '',                      # hostname
+                '',                      # shared memory info
+                'ready',                 # status
+            ]
+            (pgdata / 'postmaster.pid').write_text('\n'.join(fake_lines))
+
+            with pgserver.get_server(tmpdir, cleanup_mode='stop') as pg:
+                pid = _check_server(pg)
+                assert pid != child.pid
+                # starting the server must not signal the unrelated child
+                assert child.poll() is None
+
+            # stopping the server must not signal the unrelated child either
+            assert child.poll() is None
+            assert process_is_running(child.pid)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
 
 
 def test_cleanup_delete(template_pgdata):

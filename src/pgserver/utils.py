@@ -71,10 +71,39 @@ class PostmasterInfo:
             process = psutil.Process(self.pid)
         except psutil.NoSuchProcess:
             return
+        except psutil.AccessDenied:
+            # cannot read enough about the process to verify its identity,
+            # so treat it as not ours rather than attach to or signal an unknown process.
+            return
+
+        if not self._process_is_this_postmaster(process):
+            # The pid belongs to a live process, but not to this cluster's postmaster:
+            # the postmaster.pid file is stale and its pid was reused (e.g. after a crash
+            # or a container restart). Leave self.process unset so the caller starts a new server.
+            return
 
         self.process = process
-        # exact_create_time = datetime.datetime.fromtimestamp(process.create_time())
-        # if abs(self.start_time - exact_create_time) <= datetime.timedelta(seconds=1):
+
+    def _process_is_this_postmaster(self, process : psutil.Process) -> bool:
+        """ Verify that the process behind self.pid really is this cluster's postmaster.
+
+        A stale postmaster.pid (server died without removing it, e.g. crash, power loss,
+        container restart) may hold a pid the OS has since reused for an unrelated process.
+        Trust the pid only when the executable is postgres and the process creation time
+        matches the start time recorded in the pid file.
+        """
+        try:
+            name = process.name()
+            create_time = datetime.datetime.fromtimestamp(process.create_time())
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return False
+
+        executable = name.lower().removesuffix('.exe')
+        if executable != 'postgres':
+            return False
+
+        # allow small skew between process creation and the recorded start time
+        return abs(create_time - self.start_time) <= datetime.timedelta(seconds=2)
 
     def is_running(self) -> bool:
         return self.process is not None and self.process.is_running()

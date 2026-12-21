@@ -152,8 +152,19 @@ class PostgresServer:
             _logger.info(f"a postgres server is already running: {postmaster_info=} {postmaster_info.process=}")
             self._postmaster_info = postmaster_info
         else:
-            if postmaster_info is not None and not postmaster_info.is_running():
+            if postmaster_info is not None and postmaster_info.process is None:
+                _logger.warning(f"found a postmaster.pid file whose pid is dead or belongs to an unrelated "
+                                f"process (reused pid): {postmaster_info=}. Removing the stale pid file.")
+            elif postmaster_info is not None:
                 _logger.info(f"found a postmaster.pid file, but the server is not running: {postmaster_info=}")
+            if postmaster_info is not None:
+                # The recorded pid is not this postmaster (dead or reused by another process),
+                # so removing the file cannot affect any real server of this cluster, and
+                # pg_ctl start would otherwise fail with "lock file postmaster.pid already exists".
+                try:
+                    (self.pgdata / 'postmaster.pid').unlink()
+                except FileNotFoundError:
+                    pass
             if postmaster_info is None:
                 _logger.info(f"no postmaster.pid file found in {self.pgdata}")
 
@@ -243,7 +254,7 @@ class PostgresServer:
 
             assert self.cleanup_mode in ['stop', 'delete']
             if self._postmaster_info is not None:
-                if self._postmaster_info.process.is_running():
+                if self._postmaster_info.process is not None and self._postmaster_info.process.is_running():
                     try:
                         pg_ctl(['-w', 'stop'], pgdata=self.pgdata, user=self.system_user)
                         stopped = True
