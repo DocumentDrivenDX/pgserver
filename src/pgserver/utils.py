@@ -126,7 +126,12 @@ class PostmasterInfo:
 
 def process_is_running(pid : int) -> bool:
     assert pid is not None
-    return psutil.pid_exists(pid)
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:
+        return True
 
 if platform.system() != 'Windows':
     def ensure_user_exists(username : str) -> Optional['pwd.struct_passwd']:
