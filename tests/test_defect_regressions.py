@@ -1,4 +1,4 @@
-"""Regression tests for seven PostgresServer defects (see CHANGELOG):
+"""Regression tests for eight PostgresServer defects (see CHANGELOG):
 
 1. psql() must raise on a failing SQL statement instead of succeeding silently, even when
    a user startup file (psqlrc) turns ON_ERROR_STOP off.
@@ -17,13 +17,17 @@
     any parent directory.
 7. The unix-socket connection URI must carry the server's port, so clients reach this
     server's socket (.s.PGSQL.<port>) even when the server does not run on the default port.
+8. Delete cleanup must not remove PGDATA while postgres processes are still alive after a
+    failed stop; it keeps the directory and warns instead.
 """
+import contextlib
 import os
 import platform
 import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import types
 from pathlib import Path
 from urllib.parse import quote
@@ -417,3 +421,69 @@ def test_unix_socket_uri_includes_port(tmp_path):
     tcp_lines = ['99999999', str(tmp_path / 'pgdata'), '0', '5433', '', 'localhost', '', 'ready']
     tcp_info = PostmasterInfo(tcp_lines)
     assert tcp_info.get_uri(database='testdb') == 'postgresql://postgres:@localhost:5433/testdb'
+
+
+def test_delete_cleanup_keeps_pgdata_when_postgres_processes_survive_stop(tmp_path, monkeypatch, caplog):
+    """Delete cleanup must not remove PGDATA while postgres processes are still alive.
+
+    When `pg_ctl stop` fails and the terminate/kill fallback cannot reap the postmaster
+    or its backends, deleting PGDATA would pull the data directory out from under live
+    processes; cleanup must keep the directory and warn instead.
+    """
+    pgdata = tmp_path / 'pgdata'
+    pgdata.mkdir()
+
+    removed = []
+
+    class _StubProcess:
+        """A postgres process that stays alive no matter what signal it receives."""
+        def __init__(self, pid : int):
+            self.pid = pid
+        def is_running(self) -> bool:
+            return True
+        def terminate(self):
+            pass
+        def wait(self, timeout):
+            raise psutil.TimeoutExpired('postgres', timeout)
+        def kill(self):
+            pass
+
+    postmaster = _StubProcess(4242)
+    backend = _StubProcess(4343)
+    postmaster.children = lambda recursive=True: [backend]
+
+    def fake_pg_ctl(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args)
+
+    def fake_wait_procs(procs, timeout=None):
+        # Nothing ever exits: every process handed in is still alive, none are gone.
+        return [], list(procs)
+
+    monkeypatch.setattr(postgres_server_mod, 'pg_ctl', fake_pg_ctl)
+    monkeypatch.setattr(postgres_server_mod.psutil, 'wait_procs', fake_wait_procs)
+    monkeypatch.setattr(shutil, 'rmtree', lambda path, *args, **kwargs: removed.append(path))
+
+    class Dummy:
+        pass
+
+    dummy = Dummy()
+    dummy.pgdata = pgdata
+    dummy.system_user = None
+    dummy.cleanup_mode = 'delete'
+    dummy._closed = False
+    dummy._owner_pid = os.getpid()
+    dummy._handle_key = (pgdata, os.getpid())
+    dummy._thread_lock = threading.Lock()
+    dummy._lock = contextlib.nullcontext()
+    dummy._handles = {dummy._handle_key: [dummy]}
+    dummy.global_process_id_list = types.SimpleNamespace(
+        get=lambda: [os.getpid()], put=lambda pids: None)
+    dummy._postmaster_info = types.SimpleNamespace(process=postmaster, socket_dir=None)
+
+    postgres_server_mod.PostgresServer._cleanup(dummy)
+
+    assert not removed, \
+        f'PGDATA was deleted while postgres processes were still alive: {removed}'
+    assert pgdata.exists()
+    assert any('did not exit' in record.message for record in caplog.records), \
+        'cleanup must warn when it keeps PGDATA because processes survived'

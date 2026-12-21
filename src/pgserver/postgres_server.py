@@ -284,8 +284,18 @@ class PostgresServer:
                 return
 
             assert self.cleanup_mode in ['stop', 'delete']
+            stuck : list[psutil.Process] = []
             if self._postmaster_info is not None:
-                if self._postmaster_info.process.is_running():
+                process = self._postmaster_info.process
+                if process.is_running():
+                    # Capture the postmaster's children now: once the postmaster exits, they are
+                    # reparented and no longer reachable through it. A busy backend can outlive a
+                    # failed stop / kill, and PGDATA must not be deleted underneath a live process.
+                    try:
+                        procs = [process, *process.children(recursive=True)]
+                    except psutil.NoSuchProcess:
+                        procs = [process]
+
                     try:
                         pg_ctl(['-w', 'stop'], pgdata=self.pgdata, user=self.system_user)
                         stopped = True
@@ -295,13 +305,22 @@ class PostgresServer:
 
                     if not stopped:
                         _logger.warning(f"Failed to stop server, killing it instead.")
-                        self._postmaster_info.process.terminate()
+                        process.terminate()
                         try:
-                            self._postmaster_info.process.wait(2)
+                            process.wait(2)
                         except psutil.TimeoutExpired:
                             pass
-                        if self._postmaster_info.process.is_running():
-                            self._postmaster_info.process.kill()
+                        if process.is_running():
+                            process.kill()
+
+                    _, alive = psutil.wait_procs(procs, timeout=5)
+                    for proc in alive:
+                        try:
+                            proc.kill()
+                        except psutil.NoSuchProcess:
+                            pass
+                    _, alive = psutil.wait_procs(alive, timeout=3)
+                    stuck = [proc for proc in alive if proc.is_running()]
 
                 remove_private_socket_dir(self._postmaster_info.socket_dir)
 
@@ -309,6 +328,10 @@ class PostgresServer:
                 return
 
             assert self.cleanup_mode == 'delete'
+            if stuck:
+                _logger.warning(f"PostgreSQL processes {sorted(p.pid for p in stuck)} did not exit; "
+                                f"keeping {self.pgdata} instead of deleting it under a running process.")
+                return
             shutil.rmtree(str(self.pgdata))
 
     def psql(self, command : str) -> str:
