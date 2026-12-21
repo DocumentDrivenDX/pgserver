@@ -25,7 +25,6 @@ _MP_CTX = mp.get_context("spawn")
 
 @pytest.fixture(scope="session")
 def template_pgdata() -> Path:
-    # Traversable for the server user when the suite runs as root (see conftest).
     template_dir = make_traversable_tempdir(prefix='pgdata_template_')
     try:
         with pgserver.get_server(template_dir, cleanup_mode="stop") as pg:
@@ -65,7 +64,6 @@ def _check_sqlalchemy_works(srv : pgserver.PostgresServer):
         with engine.connect() as conn:
             table_name = 'table_foo'
             with conn.begin():
-                # if table exists already, drop it
                 if engine.dialect.has_table(conn, table_name):
                     conn.execute(sa.text(f"drop table {table_name};"))
                 conn.execute(sa.text(f"create table {table_name} (id int);"))
@@ -99,7 +97,6 @@ def _check_server(pg : pgserver.PostgresServer) -> int:
     _check_postmaster_info(pg.pgdata, postmaster_info)
 
     ret = pg.psql("show data_directory;")
-    # parse second row (first two are headers)
     ret_path = Path(ret.splitlines()[2].strip())
     assert pg.pgdata == ret_path
     _check_sqlalchemy_works(pg)
@@ -117,9 +114,9 @@ def _kill_server(pid : Union[int,psutil.Process,None]) -> None:
             return
 
     if proc.is_running():
-        proc.terminate() # attempt cleaner shutdown
+        proc.terminate()
         try:
-            proc.wait(3) # wait at most a few seconds
+            proc.wait(3)
         except psutil.TimeoutExpired:
             pass
 
@@ -144,14 +141,12 @@ def test_get_server():
     with traversable_tmpdir() as tmpdir:
         pid = None
         try:
-            # check case when initializing the pgdata dir
             with pgserver.get_server(tmpdir) as pg:
                 pid = _check_server(pg)
 
             assert not process_is_running(pid)
             assert pg.pgdata.exists()
 
-            # check case when pgdata dir is already initialized
             with pgserver.get_server(tmpdir) as pg:
                 pid = _check_server(pg)
 
@@ -204,7 +199,7 @@ def _start_server_in_separate_process(pgdata, queue_in : Optional[mp.Queue], que
         queue_out.put(pid)
 
         if queue_in is not None:
-            _ = queue_in.get() # wait for signal
+            _ = queue_in.get()
             return
 
 def test_unix_domain_socket(template_pgdata):
@@ -234,9 +229,6 @@ def test_unix_domain_socket(template_pgdata):
 
 def test_pg_ctl(template_pgdata):
     if platform.system() != 'Windows' and os.geteuid() == 0:
-        # on Linux root, this test would fail.
-        # we'd need to create a user etc to run the command, which is not worth it
-        # pgserver does this internally, but not worth it for this test
         pytest.skip("This test is not run as root on Linux.")
 
     with traversable_tmpdir() as tmpdir:
@@ -252,14 +244,7 @@ def test_pg_ctl(template_pgdata):
             _kill_server(pid)
 
 def test_stale_postmaster(template_pgdata):
-    """  To simulate a stale postmaster.pid file, we create a postmaster.pid file by starting a server,
-        back the file up, then restore the backup to the original location after killing the server.
-        ( our method to kill the server is graceful to avoid running out of shmem, but this seems to also
-            remove the postmaster.pid file, so we need to go to these lengths to simulate a stale postmaster.pid file )
-    """
     if platform.system() != 'Windows' and os.geteuid() == 0:
-        # on Linux as root, this test fails bc of permissions for the postmaster.pid file
-        # we simply skip it in this case, as in practice, the permissions issue would not occur
         pytest.skip("This test is not run as root on Linux.")
 
     with traversable_tmpdir() as tmpdir:
@@ -273,10 +258,8 @@ def test_stale_postmaster(template_pgdata):
                 pgdata = pg.pgdata
                 postmaster_pid = pgdata / 'postmaster.pid'
 
-                ## make a backup of the postmaster.pid file
                 shutil.copy2(str(postmaster_pid), str(postmaster_pid) + '.bak')
 
-            # restore the backup to gurantee a stale postmaster.pid file
             shutil.copy2(str(postmaster_pid) + '.bak', str(postmaster_pid))
             with pgserver.get_server(tmpdir) as pg:
                 pid2 = _check_server(pg)
@@ -286,39 +269,31 @@ def test_stale_postmaster(template_pgdata):
 
 
 def test_reused_postmaster_pid_not_attached_or_signalled(template_pgdata):
-    """ A postmaster.pid file left behind by a crashed server may hold a pid the OS has
-        reused for an unrelated process. pgserver must verify the process identity before
-        attaching or signalling: it should remove the stale pid file, start a fresh server,
-        and leave the unrelated process (here a test-owned child) alone.
-    """
     if platform.system() != 'Windows' and os.geteuid() == 0:
         pytest.skip("This test is not run as root on Linux.")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         _copy_pgdata(template_pgdata, tmpdir)
-        # An unrelated live process owned by this test stands in for a reused pid.
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])
         try:
             pgdata = Path(tmpdir).resolve()
             fake_lines = [
-                str(child.pid),          # pid: the test-owned child, not a postmaster
-                str(pgdata),             # pgdata
-                '',                      # port
-                str(pgdata),             # socket_dir
-                '',                      # hostname
-                '',                      # shared memory info
-                'ready',                 # status
+                str(child.pid),
+                str(pgdata),
+                '',
+                str(pgdata),
+                '',
+                '',
+                'ready',
             ]
-            fake_lines.insert(2, '0')    # start_time: identity check ignores it entirely
+            fake_lines.insert(2, '0')
             (pgdata / 'postmaster.pid').write_text('\n'.join(fake_lines))
 
             with pgserver.get_server(tmpdir, cleanup_mode='stop') as pg:
                 pid = _check_server(pg)
                 assert pid != child.pid
-                # starting the server must not signal the unrelated child
                 assert child.poll() is None
 
-            # stopping the server must not signal the unrelated child either
             assert child.poll() is None
             assert process_is_running(child.pid)
         finally:
@@ -328,10 +303,6 @@ def test_reused_postmaster_pid_not_attached_or_signalled(template_pgdata):
 
 
 def test_running_server_survives_skewed_start_time(template_pgdata):
-    """ A genuine running server must stay attached even when postmaster.pid records a start
-        time far from the process creation time (e.g. after a clock step): identity comes from
-        the process name and working directory, not times, so the file must be kept and used.
-    """
     if platform.system() != 'Windows' and os.geteuid() == 0:
         pytest.skip("This test is not run as root on Linux.")
 
@@ -341,26 +312,21 @@ def test_running_server_survives_skewed_start_time(template_pgdata):
             pid = _check_server(pg)
             postmaster_pid = pg.pgdata / 'postmaster.pid'
             lines = postmaster_pid.read_text().splitlines()
-            lines[2] = str(int(lines[2]) + 3600) # start time an hour off: pretend a big clock step
+            lines[2] = str(int(lines[2]) + 3600)
             postmaster_pid.write_text('\n'.join(lines))
 
-            # acquire a second handle that must re-read the skewed pid file and attach
             registry = pgserver.postgres_server.PostgresServer._handles
             registry.clear()
             try:
                 with pgserver.get_server(tmpdir, cleanup_mode=None) as pg2:
-                    assert pg2.get_pid() == pid # attached to the same live server, not restarted
+                    assert pg2.get_pid() == pid
                     assert psutil.Process(pid).is_running()
-                    assert int(postmaster_pid.read_text().splitlines()[0]) == pid # file neither deleted nor rewritten
+                    assert int(postmaster_pid.read_text().splitlines()[0]) == pid
             finally:
                 registry[(pg.pgdata, os.getpid())] = [pg]
 
 
 def test_reused_pid_owned_by_postgres_elsewhere_is_rejected(template_pgdata):
-    """ A live postgres process serving a *different* data directory must not be trusted just
-        because its executable name matches: pgserver must reject the reused pid, drop the stale
-        file, start its own server, and leave the unrelated server untouched.
-    """
     if platform.system() != 'Windows' and os.geteuid() == 0:
         pytest.skip("This test is not run as root on Linux.")
 
@@ -373,23 +339,22 @@ def test_reused_pid_owned_by_postgres_elsewhere_is_rejected(template_pgdata):
                 foreign_pid = _check_server(other)
                 pgdata1 = Path(d1).resolve()
                 fake_lines = [
-                    str(foreign_pid),      # pid: a real postgres, but with a different pgdata
-                    str(pgdata1),          # pgdata: this cluster's directory
-                    '0',                   # start_time
-                    '',                    # port
-                    str(pgdata1),          # socket_dir
-                    '',                    # hostname
-                    '',                    # shared memory info
-                    'ready',               # status
+                    str(foreign_pid),
+                    str(pgdata1),
+                    '0',
+                    '',
+                    str(pgdata1),
+                    '',
+                    '',
+                    'ready',
                 ]
                 (pgdata1 / 'postmaster.pid').write_text('\n'.join(fake_lines))
 
                 with pgserver.get_server(d1, cleanup_mode='stop') as pg:
                     pid = _check_server(pg)
-                    assert pid != foreign_pid # started our own server, did not attach
+                    assert pid != foreign_pid
                     assert process_is_running(foreign_pid)
 
-                # the unrelated server survived starting, stopping, and cleanup
                 assert process_is_running(foreign_pid)
         finally:
             _kill_server(foreign_pid)
@@ -436,12 +401,9 @@ def test_pgvector(tmp_postgres):
     assert ret.strip() == "CREATE EXTENSION"
 
 def test_start_failure_log(template_pgdata, caplog):
-    """ Test server log contents are shown in python log when failures
-    """
     with traversable_tmpdir() as tmpdir:
         _copy_pgdata(template_pgdata, tmpdir)
 
-        ## now delete some files to make it fail
         for f in Path(tmpdir).glob('**/postgresql.conf'):
             f.unlink()
 
@@ -453,8 +415,6 @@ def test_start_failure_log(template_pgdata, caplog):
 
 
 def test_no_conflict(template_pgdata):
-    """ test we can start pgservers on two different datadirs with no conflict (eg port conflict)
-    """
     pid1 = None
     pid2 = None
     try:
@@ -470,11 +430,6 @@ def test_no_conflict(template_pgdata):
 
 
 def _reuse_deleted_datadir(prefix: str):
-    """ test common scenario where we repeatedly delete the datadir and start a new server on it """
-    """ NB: currently this test is not reproducing the problem """
-    # one can reproduce the problem by running the following in a loop:
-    # python -c 'import pixeltable as pxt; pxt.Client()'; rm -rf ~/.pixeltable/; python -c 'import pixeltable as pxt; pxt.Client()'
-    # which creates a database with more contents etc
     tmpdir = make_traversable_tempdir(prefix=prefix)
     pgdata = Path(tmpdir) / 'pgdata'
     server_processes = []
@@ -488,7 +443,6 @@ def _reuse_deleted_datadir(prefix: str):
             queue_from_child = _MP_CTX.Queue()
             child = _MP_CTX.Process(target=_start_server_in_separate_process, args=(pgdata, None, queue_from_child, None))
             child.start()
-            # wait for child to start server
             curr_pid = queue_from_child.get()
             child.join()
             server_proc = psutil.Process(curr_pid)
@@ -503,15 +457,11 @@ def _reuse_deleted_datadir(prefix: str):
                 shmem_ids.append(postmaster.shmget_id)
 
             if platform.system() == 'Windows':
-                # windows will not allow deletion of the directory while the server is running
                 _kill_server(server_proc)
 
             shutil.rmtree(pgdata)
     finally:
         if platform.system() != 'Windows':
-            # if sysv_ipc is installed (eg locally), remove the shared memory segment
-            # done this way because of CI/CD issues with sysv_ipc
-            # this avoids having to restart the machine to clear the shared memory
             try:
                 import sysv_ipc
                 do_shmem_cleanup = True
@@ -532,25 +482,14 @@ def _reuse_deleted_datadir(prefix: str):
     shutil.rmtree(tmpdir)
 
 def test_reuse_deleted_datadir_short():
-    """ test that new server starts normally on same datadir after datadir is deleted
-    """
     _reuse_deleted_datadir('short_prefix')
 
 def test_reuse_deleted_datadir_long():
-    """ test that new server starts normally on same datadir after datadir is deleted
-    """
     long_prefix = '_'.join(['long_prefix'] + ['1234567890']*12)
     assert len(long_prefix) > 120
     _reuse_deleted_datadir(long_prefix)
 
 def test_multiprocess_shared(template_pgdata):
-    """ Test that multiple processes can share the same server.
-
-        1. get server in a child process,
-        2. then, get server in the parent process
-        3. then, exiting the child process
-        4. checking the parent can still use the server.
-    """
     pid = None
     try:
         with traversable_tmpdir() as tmpdir:
@@ -559,7 +498,6 @@ def test_multiprocess_shared(template_pgdata):
             queue_from_child = _MP_CTX.Queue()
             child = _MP_CTX.Process(target=_start_server_in_separate_process, args=(tmpdir,queue_to_child,queue_from_child, 'stop'))
             child.start()
-            # wait for child to start server
             server_pid_child = queue_from_child.get()
             pid = server_pid_child
 
@@ -567,11 +505,9 @@ def test_multiprocess_shared(template_pgdata):
                 server_pid_parent = _check_server(pg)
                 assert server_pid_child == server_pid_parent
 
-                # tell child to continue
                 queue_to_child.put(None)
                 child.join()
 
-                # check server still works
                 _check_server(pg)
 
             assert not process_is_running(server_pid_parent)
