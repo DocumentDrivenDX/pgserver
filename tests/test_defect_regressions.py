@@ -13,10 +13,12 @@ import subprocess
 import types
 from pathlib import Path
 
+import psutil
 import pytest
 
 import pgserver
 import pgserver.postgres_server as postgres_server_mod
+from pgserver.utils import PostmasterInfo
 
 
 def test_psql_raises_on_sql_error(tmp_path):
@@ -136,3 +138,21 @@ def test_leftover_cleanup_matches_exact_pgdata_only(tmp_path, monkeypatch):
         "a server on a different directory with a prefix-similar name must not be killed"
     assert exact_proc.terminated, "a leftover server on the exact pgdata must be killed"
     assert initdb_calls == [pgdata], "initialization proceeds after the leftover sweep"
+
+@pytest.mark.parametrize('name, datadir, expected', [
+    ('postgres', 'pgdata', 'running'),
+    ('postgres', 'pgdata-old', 'foreign'),
+    ('postgres', None, 'unknown'),
+    ('python', 'pgdata', 'foreign'),
+])
+def test_postmaster_identity_with_unreadable_cwd(tmp_path, monkeypatch, name, datadir, expected):
+    """When cwd is unreadable (another user's process), the -D argument identifies the server."""
+    def cwd():
+        raise psutil.AccessDenied()
+
+    cmdline = ['postgres'] + (['-D', str(tmp_path / datadir)] if datadir else [])
+    process = types.SimpleNamespace(name=lambda: name, cwd=cwd, cmdline=lambda: cmdline)
+    monkeypatch.setattr(psutil, 'Process', lambda pid: process)
+
+    lines = ['4242', str(tmp_path / 'pgdata'), '0', '5432', str(tmp_path), '', '', 'ready']
+    assert PostmasterInfo(lines).identity == expected
