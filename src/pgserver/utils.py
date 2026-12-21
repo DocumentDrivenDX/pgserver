@@ -183,23 +183,55 @@ if platform.system() != 'Windows':
 
         return entry
 
-    def ensure_prefix_permissions(path: Path):
-        """ Ensure target user can traverse prefix to path
-            Permissions for everyone will be increased to ensure traversal.
+    def user_can_traverse(directory : Path, username : str) -> bool:
+        """ Check whether `username` can traverse (search) `directory`, ie reach entries
+            within it, without reading or listing its contents.
+            Never changes any permissions. Runs `test -x` as the target user, so access
+            controls such as ACLs are honoured as well; switching users requires root,
+            the only context in which this check is performed.
         """
-        # ensure path exists and user exists
-        assert path.exists()
+        try:
+            completed = subprocess.run(['test', '-x', str(directory)],
+                                       user=username, capture_output=True)
+        except (KeyError, PermissionError, OSError, ValueError):
+            # Cannot become the user (missing account, insufficient privilege): treat
+            # the location as unreachable instead of assuming access.
+            return False
+        return completed.returncode == 0
+
+    def ensure_user_can_traverse(path : Path, username : str) -> None:
+        """ Ensure `username` can traverse from the filesystem root down to `path`.
+            Permissions of `path` and of its ancestors are never modified. Raises a
+            PermissionError naming the ancestor directory that blocks access.
+        """
         prefix = path.parent
-        # chmod g+rx,o+rx: enable other users to traverse prefix folders
-        g_rx_o_rx = stat.S_IRGRP |  stat.S_IROTH | stat.S_IXGRP | stat.S_IXOTH
         while True:
-            curr_permissions = prefix.stat().st_mode
-            ensure_permissions = curr_permissions | g_rx_o_rx
-            # TODO: are symlinks handled ok here?
-            prefix.chmod(ensure_permissions)
+            if not user_can_traverse(prefix, username):
+                raise PermissionError(
+                    f"Cannot run PostgreSQL as system user '{username}': user '{username}' "
+                    f"cannot reach '{path}' because ancestor directory '{prefix}' does not "
+                    f"allow it traversal (execute) permission. pgserver never widens the "
+                    f"permissions of ancestor directories; please adjust '{prefix}', or run "
+                    f"from a location the user can already reach.")
             if prefix == prefix.parent: # reached file system root
                 break
             prefix = prefix.parent
+
+    def make_private_socket_dir(username : str) -> Path:
+        """ Create a fresh directory under /tmp for use as a unix
+            socket directory: created atomically (so no other user can pre-create or
+            replace it), handed to `username`, mode 0700. No parent directory is ever
+            modified; /tmp is used regardless of TMPDIR, which may be private or too long.
+            Requires root to give the directory to `username`.
+        """
+        import os
+        import tempfile
+
+        path = Path(tempfile.mkdtemp(prefix='pgserver_socket_', dir='/tmp'))
+        entry = ensure_user_exists(username)
+        os.chown(path, entry.pw_uid, entry.pw_gid)
+        path.chmod(0o700)
+        return path
 
     def ensure_folder_permissions(path: Path, flag : int):
         """ Ensure target user can read,  and execute the folder.
@@ -217,6 +249,15 @@ if platform.system() != 'Windows':
                 path.chmod(path.stat().st_mode | flag)
 
         _helper(path)
+
+def remove_private_socket_dir(socket_dir : Optional[Path]) -> None:
+    """ Remove a directory made by make_private_socket_dir, if it is one and is empty.
+    """
+    if socket_dir is not None and socket_dir.name.startswith('pgserver_socket_'):
+        try:
+            socket_dir.rmdir()
+        except OSError as err:
+            _logger.warning(f"Could not remove socket directory {socket_dir}: {err}")
 
 class DiskList:
     """ A list of integers stored in a file on disk.
@@ -291,6 +332,11 @@ def find_suitable_socket_dir(pgdata, runtime_path) -> Path:
     ok_path = None
     for path in candidate_socket_dir:
         path.mkdir(parents=True, exist_ok=True)
+        if path != pgdata:
+            # Fallback directories hold the trust-authenticated server socket. Keep them
+            # private to this user regardless of umask or a pre-existing wider mode, so
+            # that no other user can reach the socket through this directory.
+            path.chmod(0o700)
         # name used by postgresql for domain socket is .s.PGSQL.5432
         if socket_name_length_ok(path / '.s.PGSQL.5432'):
             ok_path = path

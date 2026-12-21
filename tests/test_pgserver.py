@@ -1,7 +1,6 @@
 import pytest
 import pgserver
 import subprocess
-import tempfile
 from typing import Optional, Union
 import multiprocessing as mp
 import shutil
@@ -18,17 +17,23 @@ import logging
 import os
 import sys
 
+from .conftest import make_traversable_tempdir, traversable_tmpdir
+
 _MP_CTX = mp.get_context("spawn")
 
 
 @pytest.fixture(scope="session")
-def template_pgdata(tmp_path_factory) -> Path:
-    template_dir = tmp_path_factory.mktemp("pgdata_template")
-    with pgserver.get_server(template_dir, cleanup_mode="stop") as pg:
-        assert (pg.pgdata / "PG_VERSION").exists()
-    for name in (".handle_pids.json", "log", "postmaster.pid"):
-        (template_dir / name).unlink(missing_ok=True)
-    return template_dir
+def template_pgdata() -> Path:
+    # Traversable for the server user when the suite runs as root (see conftest).
+    template_dir = make_traversable_tempdir(prefix='pgdata_template_')
+    try:
+        with pgserver.get_server(template_dir, cleanup_mode="stop") as pg:
+            assert (pg.pgdata / "PG_VERSION").exists()
+        for name in (".handle_pids.json", "log", "postmaster.pid"):
+            (template_dir / name).unlink(missing_ok=True)
+        yield template_dir
+    finally:
+        shutil.rmtree(template_dir, ignore_errors=True)
 
 
 def _copy_pgdata(template: Path, dest: Union[Path, str]) -> Path:
@@ -135,7 +140,7 @@ def test_get_port():
         sock.close()
 
 def test_get_server():
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with traversable_tmpdir() as tmpdir:
         pid = None
         try:
             # check case when initializing the pgdata dir
@@ -155,7 +160,7 @@ def test_get_server():
             _kill_server(pid)
 
 def test_reentrant(template_pgdata):
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with traversable_tmpdir() as tmpdir:
         _copy_pgdata(template_pgdata, tmpdir)
         pid = None
         try:
@@ -175,7 +180,7 @@ def test_reentrant(template_pgdata):
             _kill_server(pid)
 
 def test_cleanup_shared_handles(template_pgdata):
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with traversable_tmpdir() as tmpdir:
         _copy_pgdata(template_pgdata, tmpdir)
         first = pgserver.get_server(tmpdir, cleanup_mode='delete')
         pid = first.get_pid()
@@ -210,7 +215,7 @@ def test_unix_domain_socket(template_pgdata):
     prefixes = ['short', long_prefix]
 
     for prefix in prefixes:
-        with tempfile.TemporaryDirectory(dir='/tmp/', prefix=prefix) as tmpdir:
+        with traversable_tmpdir(prefix=prefix) as tmpdir:
             _copy_pgdata(template_pgdata, tmpdir)
             pid = None
             try:
@@ -233,7 +238,7 @@ def test_pg_ctl(template_pgdata):
         # pgserver does this internally, but not worth it for this test
         pytest.skip("This test is not run as root on Linux.")
 
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with traversable_tmpdir() as tmpdir:
         _copy_pgdata(template_pgdata, tmpdir)
         pid = None
         try:
@@ -256,7 +261,7 @@ def test_stale_postmaster(template_pgdata):
         # we simply skip it in this case, as in practice, the permissions issue would not occur
         pytest.skip("This test is not run as root on Linux.")
 
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with traversable_tmpdir() as tmpdir:
         _copy_pgdata(template_pgdata, tmpdir)
         pid = None
         pid2 = None
@@ -390,7 +395,7 @@ def test_reused_pid_owned_by_postgres_elsewhere_is_rejected(template_pgdata):
 
 
 def test_cleanup_delete(template_pgdata):
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with traversable_tmpdir() as tmpdir:
         _copy_pgdata(template_pgdata, tmpdir)
         pid = None
         try:
@@ -403,7 +408,7 @@ def test_cleanup_delete(template_pgdata):
             _kill_server(pid)
 
 def test_cleanup_none(template_pgdata):
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with traversable_tmpdir() as tmpdir:
         _copy_pgdata(template_pgdata, tmpdir)
         pid = None
         try:
@@ -417,10 +422,13 @@ def test_cleanup_none(template_pgdata):
 
 @pytest.fixture
 def tmp_postgres(template_pgdata):
-    tmp_pg_data = tempfile.mkdtemp()
+    tmp_pg_data = make_traversable_tempdir(prefix='tmp_postgres_')
     _copy_pgdata(template_pgdata, tmp_pg_data)
-    with pgserver.get_server(tmp_pg_data, cleanup_mode='delete') as pg:
-        yield pg
+    try:
+        with pgserver.get_server(tmp_pg_data, cleanup_mode='delete') as pg:
+            yield pg
+    finally:
+        shutil.rmtree(tmp_pg_data, ignore_errors=True)
 
 def test_pgvector(tmp_postgres):
     ret = tmp_postgres.psql("CREATE EXTENSION vector;")
@@ -429,7 +437,7 @@ def test_pgvector(tmp_postgres):
 def test_start_failure_log(template_pgdata, caplog):
     """ Test server log contents are shown in python log when failures
     """
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with traversable_tmpdir() as tmpdir:
         _copy_pgdata(template_pgdata, tmpdir)
 
         ## now delete some files to make it fail
@@ -449,7 +457,7 @@ def test_no_conflict(template_pgdata):
     pid1 = None
     pid2 = None
     try:
-        with tempfile.TemporaryDirectory() as tmpdir1, tempfile.TemporaryDirectory() as tmpdir2:
+        with traversable_tmpdir() as tmpdir1, traversable_tmpdir() as tmpdir2:
             _copy_pgdata(template_pgdata, tmpdir1)
             _copy_pgdata(template_pgdata, tmpdir2)
             with pgserver.get_server(tmpdir1) as pg1, pgserver.get_server(tmpdir2) as pg2:
@@ -466,7 +474,7 @@ def _reuse_deleted_datadir(prefix: str):
     # one can reproduce the problem by running the following in a loop:
     # python -c 'import pixeltable as pxt; pxt.Client()'; rm -rf ~/.pixeltable/; python -c 'import pixeltable as pxt; pxt.Client()'
     # which creates a database with more contents etc
-    tmpdir = tempfile.mkdtemp(prefix=prefix)
+    tmpdir = make_traversable_tempdir(prefix=prefix)
     pgdata = Path(tmpdir) / 'pgdata'
     server_processes = []
     shmem_ids = []
@@ -544,7 +552,7 @@ def test_multiprocess_shared(template_pgdata):
     """
     pid = None
     try:
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with traversable_tmpdir() as tmpdir:
             _copy_pgdata(template_pgdata, tmpdir)
             queue_to_child = _MP_CTX.Queue()
             queue_from_child = _MP_CTX.Queue()
@@ -570,7 +578,7 @@ def test_multiprocess_shared(template_pgdata):
         _kill_server(pid)
 
 def test_cleanup_after_handle_process_is_killed(template_pgdata):
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with traversable_tmpdir() as tmpdir:
         _copy_pgdata(template_pgdata, tmpdir)
         with pgserver.get_server(tmpdir) as pg:
             pid = pg.get_pid()
