@@ -5,7 +5,9 @@
   system user cannot reach the data directory or the PostgreSQL binary directory, startup now
   fails with an error naming the directory that blocks access, rather than adding read and
   traverse bits to every parent up to the filesystem root. Root users with a private ancestor
-  directory (e.g. a 0700 home or `/run/user/0`) now get an error instead of a permission change.
+  directory (e.g. a 0700 home or `/run/user/0`) now get an error instead of a permission change. Root
+  users must therefore also install the package where the `pgserver` user can reach it (for
+  example not under `/root`).
 - Fall back to a private socket directory when the runtime location is unreachable as root: if
   the long-path fallback directory sits under an ancestor the server's user cannot traverse,
   the trust socket moves into a fresh directory under `/tmp` (mode `0700`,

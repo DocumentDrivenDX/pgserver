@@ -75,7 +75,9 @@ When running as root, PostgreSQL runs as the unprivileged `pgserver` system user
 (created automatically). pgserver never widens the permissions of parent directories,
 so every ancestor of the data directory must already be reachable by that user; the
 example marks its temporary directory traversable (`0711`) for exactly this reason.
-Running as a regular user needs none of this.
+The same applies to the installed package, which holds the PostgreSQL binaries: as
+root, install it where `pgserver` can reach it (for example in a virtualenv that is
+not under `/root`). Running as a regular user needs none of this.
 
 On Unix the upstream API disables TCP and selects a Unix socket directory.
 Use a separate data directory per test worker and keep one server alive per
