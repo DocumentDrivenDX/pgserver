@@ -15,6 +15,8 @@ import datetime
 from sqlalchemy_utils import database_exists, create_database
 import logging
 import os
+import sys
+import tempfile
 
 from .conftest import make_traversable_tempdir, traversable_tmpdir
 
@@ -281,6 +283,116 @@ def test_stale_postmaster(template_pgdata):
         finally:
             _kill_server(pid)
             _kill_server(pid2)
+
+
+def test_reused_postmaster_pid_not_attached_or_signalled(template_pgdata):
+    """ A postmaster.pid file left behind by a crashed server may hold a pid the OS has
+        reused for an unrelated process. pgserver must verify the process identity before
+        attaching or signalling: it should remove the stale pid file, start a fresh server,
+        and leave the unrelated process (here a test-owned child) alone.
+    """
+    if platform.system() != 'Windows' and os.geteuid() == 0:
+        pytest.skip("This test is not run as root on Linux.")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _copy_pgdata(template_pgdata, tmpdir)
+        # An unrelated live process owned by this test stands in for a reused pid.
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])
+        try:
+            pgdata = Path(tmpdir).resolve()
+            fake_lines = [
+                str(child.pid),          # pid: the test-owned child, not a postmaster
+                str(pgdata),             # pgdata
+                '',                      # port
+                str(pgdata),             # socket_dir
+                '',                      # hostname
+                '',                      # shared memory info
+                'ready',                 # status
+            ]
+            fake_lines.insert(2, '0')    # start_time: identity check ignores it entirely
+            (pgdata / 'postmaster.pid').write_text('\n'.join(fake_lines))
+
+            with pgserver.get_server(tmpdir, cleanup_mode='stop') as pg:
+                pid = _check_server(pg)
+                assert pid != child.pid
+                # starting the server must not signal the unrelated child
+                assert child.poll() is None
+
+            # stopping the server must not signal the unrelated child either
+            assert child.poll() is None
+            assert process_is_running(child.pid)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+
+
+def test_running_server_survives_skewed_start_time(template_pgdata):
+    """ A genuine running server must stay attached even when postmaster.pid records a start
+        time far from the process creation time (e.g. after a clock step): identity comes from
+        the process name and working directory, not times, so the file must be kept and used.
+    """
+    if platform.system() != 'Windows' and os.geteuid() == 0:
+        pytest.skip("This test is not run as root on Linux.")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _copy_pgdata(template_pgdata, tmpdir)
+        with pgserver.get_server(tmpdir, cleanup_mode='stop') as pg:
+            pid = _check_server(pg)
+            postmaster_pid = pg.pgdata / 'postmaster.pid'
+            lines = postmaster_pid.read_text().splitlines()
+            lines[2] = str(int(lines[2]) + 3600) # start time an hour off: pretend a big clock step
+            postmaster_pid.write_text('\n'.join(lines))
+
+            # acquire a second handle that must re-read the skewed pid file and attach
+            registry = pgserver.postgres_server.PostgresServer._handles
+            registry.clear()
+            try:
+                with pgserver.get_server(tmpdir, cleanup_mode=None) as pg2:
+                    assert pg2.get_pid() == pid # attached to the same live server, not restarted
+                    assert psutil.Process(pid).is_running()
+                    assert int(postmaster_pid.read_text().splitlines()[0]) == pid # file neither deleted nor rewritten
+            finally:
+                registry[(pg.pgdata, os.getpid())] = [pg]
+
+
+def test_reused_pid_owned_by_postgres_elsewhere_is_rejected(template_pgdata):
+    """ A live postgres process serving a *different* data directory must not be trusted just
+        because its executable name matches: pgserver must reject the reused pid, drop the stale
+        file, start its own server, and leave the unrelated server untouched.
+    """
+    if platform.system() != 'Windows' and os.geteuid() == 0:
+        pytest.skip("This test is not run as root on Linux.")
+
+    with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
+        _copy_pgdata(template_pgdata, d1)
+        _copy_pgdata(template_pgdata, d2)
+        foreign_pid = None
+        try:
+            with pgserver.get_server(d2, cleanup_mode='stop') as other:
+                foreign_pid = _check_server(other)
+                pgdata1 = Path(d1).resolve()
+                fake_lines = [
+                    str(foreign_pid),      # pid: a real postgres, but with a different pgdata
+                    str(pgdata1),          # pgdata: this cluster's directory
+                    '0',                   # start_time
+                    '',                    # port
+                    str(pgdata1),          # socket_dir
+                    '',                    # hostname
+                    '',                    # shared memory info
+                    'ready',               # status
+                ]
+                (pgdata1 / 'postmaster.pid').write_text('\n'.join(fake_lines))
+
+                with pgserver.get_server(d1, cleanup_mode='stop') as pg:
+                    pid = _check_server(pg)
+                    assert pid != foreign_pid # started our own server, did not attach
+                    assert process_is_running(foreign_pid)
+
+                # the unrelated server survived starting, stopping, and cleanup
+                assert process_is_running(foreign_pid)
+        finally:
+            _kill_server(foreign_pid)
 
 
 def test_cleanup_delete(template_pgdata):

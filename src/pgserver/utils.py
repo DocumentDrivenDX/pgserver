@@ -6,6 +6,7 @@ import subprocess
 import json
 import logging
 import hashlib
+import os
 import socket
 import platform
 import stat
@@ -64,17 +65,47 @@ class PostmasterInfo:
         self.process = None # will be not None if process is running
         self._init_process_meta()
 
-    def _init_process_meta(self) -> Optional[psutil.Process]:
-        if self.pid is None:
-            return
+    def _init_process_meta(self) -> None:
+        """ Determine whether the recorded pid is this cluster's postmaster and record
+            the outcome in self.identity:
+            'running'  a live process named postgres whose working directory is this pgdata
+                       (the postmaster chdirs into PGDATA), or, if that cannot be read (another
+                       user's process), whose -D argument is; the process is attached below;
+            'foreign'  a live process provably not this postmaster (reused pid);
+            'dead'     no such process;
+            'unknown'  identity cannot be read (eg AccessDenied): neither trusted nor discarded.
+        """
+        self.identity = 'unknown'
         try:
             process = psutil.Process(self.pid)
         except psutil.NoSuchProcess:
+            self.identity = 'dead'
+            return
+        except psutil.AccessDenied:
             return
 
-        self.process = process
-        # exact_create_time = datetime.datetime.fromtimestamp(process.create_time())
-        # if abs(self.start_time - exact_create_time) <= datetime.timedelta(seconds=1):
+        try:
+            name = process.name().lower().removesuffix('.exe')
+            if name != 'postgres':
+                self.identity = 'foreign'
+                return
+            try:
+                datadir = process.cwd()
+            except psutil.AccessDenied:
+                # as root, the server runs as another user: its cwd may be unreadable
+                cmdline = process.cmdline()
+                datadir = cmdline[cmdline.index('-D') + 1]
+                if not os.path.isabs(datadir):
+                    return
+        except (OSError, ValueError, IndexError, NotImplementedError, psutil.Error):
+            # identity unknown: do not trust or discard anything based on guesses
+            return
+
+        if os.path.realpath(datadir) == os.path.realpath(str(self.pgdata)):
+            self.identity = 'running'
+            self.process = process
+        else:
+            self.identity = 'foreign'
 
     def is_running(self) -> bool:
         return self.process is not None and self.process.is_running()

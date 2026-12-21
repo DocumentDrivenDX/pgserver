@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Verify postmaster process identity before trusting `postmaster.pid`: trust only a live
+  process named `postgres` whose working directory is PGDATA, or whose `-D` argument is when the
+  working directory is unreadable, as when running as root (start-time lines are ignored,
+  so clock steps cannot cause a healthy server to be discarded); a pid provably reused by an
+  unrelated process is no longer attached to or signalled and its stale pid file is removed so
+  a fresh server starts instead of failing with "lock file already exists", while a process
+  whose identity cannot be read (e.g. `AccessDenied`) leaves the file alone.
+- Bound the readiness wait loop after `pg_ctl start` with a 120 s timeout.
 - Refuse root startup instead of widening ancestor directory permissions: when the server's
   system user cannot reach the data directory or the PostgreSQL binary directory, startup now
   fails with an error naming the directory that blocks access, rather than adding read and
