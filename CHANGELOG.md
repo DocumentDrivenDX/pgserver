@@ -6,6 +6,9 @@
   (delete mode only) now waits briefly for those processes, kills any survivors, and otherwise
   keeps the data directory with a warning instead of deleting it underneath live PostgreSQL
   processes. Processes that have exited but are not yet reaped do not count as survivors.
+  Known limitation: if the postmaster is already dead (reaped) while its backends are
+  still alive, delete cleanup still removes PGDATA; a postmaster that exited but was
+  never reaped (zombie) is handled.
 - Include the server's port in the unix-socket connection URI returned by `get_uri`
   (`...?host=<socket-dir>&port=<port>`), so clients connect to this server's socket
   (.s.PGSQL.<port>) instead of the default-port socket when the server does not run on
@@ -52,6 +55,10 @@
   template `pgdata`, SQLAlchemy engine/connection disposal, and `spawn` multiprocessing).
 - Fix `src/pgserver/_commands.py` to use `removesuffix('.exe')` so `ecpg`, `pg_restore`, and
   `pg_upgrade` are exported without truncation.
+- Raise a clear error when root startup needs a missing system user on macOS: macOS has no
+  `useradd`, so instead of failing with a bare `FileNotFoundError`, startup now reports that
+  pgserver cannot create the account automatically and asks the operator to create the `pgserver`
+  user first. Non-macOS behavior is unchanged.
 
 ## 18.7.0
 - Published `pgserver-pg18` `18.7.0` (PostgreSQL 18.7, pgvector 0.8.6) to PyPI and GitHub Releases
