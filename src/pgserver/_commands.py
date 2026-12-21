@@ -11,18 +11,7 @@ _logger = logging.getLogger('pgserver')
 
 def create_command_function(pg_exe_name : str) -> Callable:
     def command(args : List[str], pgdata : Optional[Path] = None, **kwargs) -> str:
-        """
-            Run a command with the given command line arguments.
-            Args:
-                args: The command line arguments to pass to the command as a string,
-                a list of options as would be passed to `subprocess.run`
-                pgdata: The path to the data directory to use for the command.
-                    If the command does not need a data directory, this should be None.
-                kwargs: Additional keyword arguments to pass to `subprocess.run`, eg user, timeout.
-
-            Returns:
-                The stdout of the command as a string.
-        """
+        """Runs the PostgreSQL command and returns its stdout."""
         exe_name = pg_exe_name.removesuffix('.exe')
         if exe_name in ['initdb', 'pg_ctl']:
             assert pgdata is not None, f"pgdata must be provided for {exe_name}"
@@ -37,9 +26,6 @@ def create_command_function(pg_exe_name : str) -> Callable:
         with tempfile.TemporaryFile('w+') as stdout, tempfile.TemporaryFile('w+') as stderr:
             try:
                 _logger.info("Running commandline:\n%s\nwith kwargs: `%s`", full_command_line, kwargs)
-                # NB: capture_output=True, as well as using stdout=subprocess.PIPE and stderr=subprocess.PIPE
-                # can cause this call to hang, even with a time-out depending on the command, (pg_ctl)
-                # so we use two temporary files instead
                 result = subprocess.run(full_command_line, check=True, stdout=stdout, stderr=stderr, text=True,
                                         **kwargs)
                 stdout.seek(0)
@@ -66,7 +52,6 @@ def _init():
     for path in POSTGRES_BIN_PATH.iterdir():
         exe_name = path.name
         prog = create_command_function(exe_name)
-        # Strip .exe suffix for Windows compatibility
         function_name = exe_name.removesuffix('.exe')
         setattr(sys.modules[__name__], function_name, prog)
         __all__.append(function_name)
