@@ -1,16 +1,15 @@
 # Changelog
 
 ## Unreleased
-- Run `PostgresServer.psql()` with `ON_ERROR_STOP=1`, so a failed SQL statement raises
-  `subprocess.CalledProcessError` instead of returning successfully with the error only on stderr.
-- Raise the `pg_ctl start` subprocess timeout from 10 s to 120 s, so a slow start no longer
-  raises before `pg_ctl -w`'s own ~60 s startup wait completes.
+- Run `PostgresServer.psql()` with `-X` and `ON_ERROR_STOP=1`, so a failed statement raises
+  instead of being swallowed (a user startup file such as psqlrc cannot turn error handling back off).
+- Raise the `pg_ctl start` subprocess timeout from 10 s to 120 s, so it no longer fires before
+  `pg_ctl -w`'s own startup wait (60 s by default) elapses.
 - Pin exact data-directory matching for leftover-server cleanup in regression tests: a server
   on a prefix-similar directory (e.g. `/tmp/pg-example-old`) is never killed as a leftover of
   `/tmp/pg-example`.
-- Record the cleanup behavior changed in PR #8: calls to `get_server()` that were never closed
-  used to keep their server running until process exit; the server now stops when the last
-  handle closes.
+- Record the cleanup behavior changed in PR #8: a handle from `get_server()` that was never
+  cleaned up used to keep its server running until the process exits; it no longer does.
 - Keep shared PostgreSQL servers usable until the last handle closes, and discard
   stale handle PIDs left by killed processes during cleanup.
 - Pending PyPI / GitHub Release tags for `pgserver-pg17` (`17.12.0`) and `pgserver-pg16` (`16.16.0`).

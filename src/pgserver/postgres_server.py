@@ -269,11 +269,12 @@ class PostgresServer:
 
     def psql(self, command : str) -> str:
         """ Runs a psql command on this server. The command is passed to psql via stdin.
-            Raises subprocess.CalledProcessError if any statement in the command fails,
-            since psql runs with ON_ERROR_STOP (errors would otherwise only appear on stderr).
+            Runs with -X and ON_ERROR_STOP so that no user startup file (psqlrc) can
+            re-enable error swallowing: a failed statement raises
+            subprocess.CalledProcessError instead of returning with the error only on stderr.
         """
         executable = POSTGRES_BIN_PATH / 'psql'
-        stdout = subprocess.check_output([str(executable), '--set', 'ON_ERROR_STOP=1', self.get_uri()],
+        stdout = subprocess.check_output([str(executable), '-X', '--set', 'ON_ERROR_STOP=1', self.get_uri()],
                                          input=command.encode())
         return stdout.decode("utf-8")
 

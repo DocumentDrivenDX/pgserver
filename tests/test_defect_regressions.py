@@ -1,6 +1,7 @@
 """Regression tests for three PostgresServer defects (see CHANGELOG):
 
-1. psql() must raise on a failing SQL statement instead of succeeding silently.
+1. psql() must raise on a failing SQL statement instead of succeeding silently, even when
+   a user startup file (psqlrc) turns ON_ERROR_STOP off.
 2. The pg_ctl start subprocess timeout must not fire before pg_ctl -w's own
    ~60 second startup wait, so a slow start does not raise early.
 3. Leftover-server cleanup must match the exact data directory, never a
@@ -26,6 +27,17 @@ def test_psql_raises_on_sql_error(tmp_path):
             server.psql('SELECT * FROM definitely_missing_table;')
         # The server stays usable after a failed statement.
         assert '42' in server.psql('SELECT 42;')
+
+
+def test_psql_ignores_startup_file_with_on_error_stop_off(tmp_path, monkeypatch):
+    """A user startup file that disables ON_ERROR_STOP must not make psql() swallow errors."""
+    rcfile = tmp_path / 'psqlrc'
+    rcfile.write_text('\\set ON_ERROR_STOP off\n')
+    # psql reads the startup file named by PSQLRC unless run with -X.
+    monkeypatch.setenv('PSQLRC', str(rcfile))
+    with pgserver.get_server(tmp_path / 'pgdata', cleanup_mode='delete') as server:
+        with pytest.raises(subprocess.CalledProcessError):
+            server.psql('SELECT * FROM definitely_missing_table;')
 
 
 class _FakeProc:
