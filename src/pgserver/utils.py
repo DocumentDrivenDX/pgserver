@@ -183,6 +183,14 @@ if platform.system() != 'Windows':
             entry = None
 
         if entry is None:
+            if platform.system() == 'Darwin':
+                # macOS has no `useradd`; do not guess at account creation here.
+                raise RuntimeError(
+                    f"Cannot run PostgreSQL as system user '{username}': the user "
+                    f"'{username}' does not exist and macOS has no 'useradd' command, "
+                    f"so pgserver cannot create it automatically. Please create the "
+                    f"system user '{username}' (for example with an administration "
+                    f"tool) and try again.")
             subprocess.run(["useradd", "-s", "/bin/bash", username], check=True, capture_output=True, text=True)
             entry = pwd.getpwnam(username)
 
