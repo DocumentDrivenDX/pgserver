@@ -1,4 +1,4 @@
-"""Regression tests for three PostgresServer defects (see CHANGELOG):
+"""Regression tests for six PostgresServer defects (see CHANGELOG):
 
 1. psql() must raise on a failing SQL statement instead of succeeding silently, even when
    a user startup file (psqlrc) turns ON_ERROR_STOP off.
@@ -7,16 +7,31 @@
 3. Leftover-server cleanup must match the exact data directory, never a
     different directory whose name merely starts with the same string
     (e.g. /tmp/pg-example vs /tmp/pg-example-old).
+4. Root startup must never widen the permissions of ancestor directories: when the
+    server's system user cannot reach the data directory, startup refuses with an
+    error naming the directory that blocks access instead of chmod'ing parents.
+5. The long-path fallback socket directory and the trust-authenticated server socket
+    must be private to their owner (no group/other access).
+6. Root startup with an unreachable runtime socket directory must fall back to a fresh
+    private directory under the system temp directory instead of refusing or widening
+    any parent directory.
 """
 import os
+import platform
+import shutil
+import stat
 import subprocess
+import tempfile
 import types
 from pathlib import Path
 
+import psutil
 import pytest
 
 import pgserver
 import pgserver.postgres_server as postgres_server_mod
+
+from .conftest import make_traversable_tempdir
 
 
 def test_psql_raises_on_sql_error(tmp_path):
@@ -136,3 +151,234 @@ def test_leftover_cleanup_matches_exact_pgdata_only(tmp_path, monkeypatch):
         "a server on a different directory with a prefix-similar name must not be killed"
     assert exact_proc.terminated, "a leftover server on the exact pgdata must be killed"
     assert initdb_calls == [pgdata], "initialization proceeds after the leftover sweep"
+
+
+def _nobody_username():
+    """ Returns 'nobody' if such a system user exists on this machine, else None. """
+    try:
+        import pwd
+    except ImportError:
+        return None
+    try:
+        pwd.getpwnam('nobody')
+        return 'nobody'
+    except KeyError:
+        return None
+
+
+@pytest.mark.skipif(platform.system() == 'Windows', reason='POSIX permissions only')
+def test_root_startup_refuses_unreachable_pgdata_without_chmod_ancestors(monkeypatch):
+    """Root startup must never widen ancestor directories.
+
+    When the server's system user cannot reach pgdata, startup must refuse with an
+    error naming the directory that blocks access. It must not chmod any parent
+    directory, which used to turn owner-only locations (e.g. a 0700 home) into
+    group/other-readable ones.
+    """
+    nobody = _nobody_username()
+    if nobody is None:
+        pytest.skip("This test assumes a 'nobody' system user exists.")
+
+    # Base under /tmp so every ancestor above `private_root` is traversable by anyone;
+    # `private_root` stands in for an owner-only location such as a 0700 home directory.
+    base = Path(tempfile.mkdtemp(prefix='pgserver_regression_', dir='/tmp'))
+    try:
+        os.chmod(base, 0o711)  # traversable, but not listable
+        private_root = base / 'private_root'
+        private_root.mkdir()
+        os.chmod(private_root, 0o700)  # owner-only: blocks everyone else
+        pgdata = private_root / 'pgdata'
+        pgdata.mkdir()
+        (pgdata / 'PG_VERSION').write_text('18\n')  # already initialized: no initdb sweep
+
+        chmod_calls = []
+
+        def _record_chmod(self: Path, mode: int, **kwargs):
+            chmod_calls.append((self, mode))  # record instead of applying
+
+        chown_calls = []
+        monkeypatch.setattr(Path, 'chmod', _record_chmod)
+        monkeypatch.setattr(os, 'chown', lambda *args, **kwargs: chown_calls.append(args))
+        monkeypatch.setattr(os, 'geteuid', lambda: 0)  # pretend to run as root
+
+        # Simulate the cross-user check a real root run performs: user_can_traverse runs
+        # `test -x` as the target user, whose answer follows the directory's other-execute
+        # bit - the bit that decides reachability for another user.
+        import pgserver.utils as utils_mod
+        def _fake_test_x(argv, **kwargs):
+            reachable = bool(Path(argv[-1]).stat().st_mode & stat.S_IXOTH)
+            return types.SimpleNamespace(returncode=0 if reachable else 1)
+        monkeypatch.setattr(utils_mod, 'subprocess', types.SimpleNamespace(run=_fake_test_x))
+
+        dummy = types.SimpleNamespace(pgdata=pgdata, system_user=nobody,
+                                      postgres_user='postgres')
+        with pytest.raises(PermissionError) as excinfo:
+            postgres_server_mod.PostgresServer.ensure_pgdata_inited(dummy)
+
+        message = str(excinfo.value)
+        assert str(private_root) in message, \
+            f"the refusal must name the directory that blocks access, got: {message}"
+        assert chmod_calls == [], \
+            f"refusing must not chmod any directory, got: {chmod_calls}"
+        assert chown_calls == [], "refusal happens before any ownership change"
+
+        # Control: once the ancestor is traversable, the check passes and still
+        # changes nothing.
+        from pgserver.utils import ensure_user_can_traverse
+        os.chmod(private_root, 0o711)
+        ensure_user_can_traverse(pgdata, nobody)  # must not raise
+        assert oct(private_root.stat().st_mode & 0o777) == '0o711', \
+            "a passing check must leave the directory untouched"
+        assert chmod_calls == [], "the traversal check must not chmod anything"
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+@pytest.mark.skipif(platform.system() == 'Windows',
+                    reason='Long-path unix domain sockets are a POSIX concern.')
+def test_long_path_socket_directory_and_socket_are_private():
+    """The long-path socket setup must be private to the server's user.
+
+    With trust authentication, any local user who can reach the socket directory
+    can connect as superuser, so neither the fallback socket directory nor the
+    socket file itself may carry group/other permission bits.
+    """
+    long_name = '_'.join(['long'] + ['1234567890'] * 12)
+    assert len(long_name) > 120
+
+    # Unit level: the fallback directory returned by find_suitable_socket_dir is
+    # private, regardless of umask or a pre-existing wider mode.
+    runtime_path = Path(tempfile.mkdtemp(prefix='pgserver_runtime_', dir='/tmp'))
+    pgdata = Path(tempfile.mkdtemp(prefix=long_name, dir='/tmp'))
+    try:
+        socket_dir = pgserver.utils.find_suitable_socket_dir(pgdata, runtime_path)
+        assert socket_dir != pgdata, "a long pgdata path should fall back to runtime_path"
+        mode = socket_dir.stat().st_mode
+        assert not mode & 0o077, \
+            f"fallback socket directory must be private to its owner, got {oct(mode)}"
+    finally:
+        shutil.rmtree(pgdata, ignore_errors=True)
+        shutil.rmtree(runtime_path, ignore_errors=True)
+
+    # End to end: a real server started on a long path keeps both the socket
+    # directory and the socket file free of group/other bits. The base directory is
+    # traversable for the server user when the suite runs as root (see conftest);
+    # the long prefix keeps the socket path beyond the platform's AF_UNIX limit.
+    pid = None
+    socket_dir = None
+    tmpdir = make_traversable_tempdir(prefix='_'.join(['longsocket'] + ['1234567890'] * 12))
+    try:
+        with pgserver.get_server(tmpdir, cleanup_mode='stop') as pg:
+            pid = pg.get_pid()
+            info = pgserver.utils.PostmasterInfo.read_from_pgdata(pg.pgdata)
+            assert info is not None and info.socket_dir is not None
+            assert str(tmpdir) not in str(info.socket_dir), \
+                "expected the runtime fallback directory for a long pgdata path"
+            socket_dir = info.socket_dir
+            dmode = socket_dir.stat().st_mode
+            assert not dmode & 0o077, \
+                f"socket directory must be private to its owner, got {oct(dmode)}"
+            socket_file = info.socket_path
+            assert socket_file is not None and socket_file.is_socket()
+            smode = socket_file.stat().st_mode
+            assert not smode & 0o077, \
+                f"server socket must be private to its owner, got {oct(smode)}"
+    finally:
+        if pid is not None:
+            try:
+                proc = psutil.Process(pid)
+            except psutil.NoSuchProcess:
+                proc = None
+            if proc is not None and proc.is_running():
+                proc.terminate()
+                try:
+                    proc.wait(3)
+                except psutil.TimeoutExpired:
+                    pass
+                if proc.is_running():
+                    proc.kill()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        if socket_dir is not None:
+            shutil.rmtree(socket_dir, ignore_errors=True)
+
+
+@pytest.mark.skipif(platform.system() == 'Windows',
+                    reason='Root startup behaviour is POSIX-only.')
+def test_root_long_path_socket_falls_back_to_private_temp_dir(tmp_path, monkeypatch):
+    """Root startup with an unreachable runtime directory must fall back, not refuse.
+
+    When the runtime-based socket directory sits under an ancestor the server's user
+    cannot traverse (e.g. the 0700 /run/user/0), startup hands the candidate directory
+    to the server user and, finding it unreachable, moves the socket into a fresh
+    directory under the system temp directory: owned by that user, mode 0700, created
+    without modifying any parent directory.
+    """
+    import pwd
+
+    # A candidate socket directory under an owner-only stand-in for such a runtime parent.
+    runtime_parent = tmp_path / 'runtime_parent'
+    runtime_parent.mkdir()
+    os.chmod(runtime_parent, 0o700)  # test-created directory: safe to tighten
+    candidate = runtime_parent / 'abcdef1234'
+    candidate.mkdir()
+    os.chmod(candidate, 0o700)
+
+    real_ids = (os.getuid(), os.getgid())
+    stub_entry = types.SimpleNamespace(pw_uid=real_ids[0], pw_gid=real_ids[1])
+    monkeypatch.setattr(pwd, 'getpwnam', lambda name: stub_entry)
+
+    chown_calls = []
+    monkeypatch.setattr(os, 'chown', lambda *args, **kwargs: chown_calls.append(args))
+
+    # Simulate the reachability answer of the real cross-user check: the candidate is
+    # unreachable only while the owner-only parent stands in the way.
+    monkeypatch.setattr(postgres_server_mod, 'user_can_traverse',
+                        lambda directory, username: not str(directory).startswith(str(runtime_parent)))
+
+    # The real fallback maker runs; only its account lookup is stubbed (no useradd here).
+    import pgserver.utils as utils_mod
+    monkeypatch.setattr(utils_mod, 'ensure_user_exists', lambda name: stub_entry)
+
+    result = postgres_server_mod.resolve_root_socket_dir(candidate, 'pgserver')
+    try:
+        assert result.parent == Path('/tmp'), \
+            f"fallback must live under /tmp, got {result}"
+        assert result.name.startswith('pgserver_socket_')
+        assert oct(result.stat().st_mode & 0o777) == '0o700', \
+            "fallback socket directory must be private to its owner"
+        assert any(call[0] == candidate for call in chown_calls), \
+            "the candidate directory is handed to the server user"
+        assert oct(runtime_parent.stat().st_mode & 0o777) == '0o700', \
+            "a blocking parent must never be widened"
+        assert oct(candidate.stat().st_mode & 0o777) == '0o700', \
+            "the candidate directory itself is left as chosen"
+
+        # Control: a reachable candidate is kept as-is, with no new directory made.
+        reachable = tmp_path / 'reachable_socket_dir'
+        reachable.mkdir()
+        assert postgres_server_mod.resolve_root_socket_dir(reachable, 'pgserver') == reachable
+    finally:
+        shutil.rmtree(result, ignore_errors=True)
+
+
+@pytest.mark.skipif(platform.system() == 'Windows', reason='Unix sockets are POSIX-only.')
+def test_private_socket_dir_removed_after_stop_and_failed_start(tmp_path, monkeypatch):
+    """A private temp socket directory must not outlive its server or a failed start."""
+    made = []
+
+    def private_dir(pgdata, runtime_path):
+        made.append(Path(tempfile.mkdtemp(prefix='pgserver_socket_', dir='/tmp')))
+        return made[-1]
+
+    monkeypatch.setattr(postgres_server_mod, 'find_suitable_socket_dir', private_dir)
+    with pgserver.get_server(tmp_path / 'pgdata', cleanup_mode='stop'):
+        assert made[-1].exists()
+    assert not made[-1].exists()
+
+    def failing_pg_ctl(args, **kwargs):
+        raise subprocess.CalledProcessError(1, 'pg_ctl')
+
+    monkeypatch.setattr(postgres_server_mod, 'pg_ctl', failing_pg_ctl)
+    with pytest.raises(subprocess.CalledProcessError):
+        pgserver.get_server(tmp_path / 'pgdata')
+    assert len(made) == 2 and not made[-1].exists()

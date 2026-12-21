@@ -54,16 +54,30 @@ asset URL too. Release tags (`pgserver-pgNN-vX.Y.Z`) are recorded in
 <!-- quickstart -->
 ```python
 from pathlib import Path
+import os
 from tempfile import TemporaryDirectory
 import pgserver
 
 with TemporaryDirectory(prefix="pg-") as root:
+    # Running as root? PostgreSQL then runs as its own unprivileged system user
+    # (`pgserver`, created automatically), and pgserver refuses to start rather than
+    # widen parent directories: make the temporary directory traversable (executable,
+    # but not listable) for that user.
+    os.chmod(root, 0o711)
     with pgserver.get_server(Path(root) / "data") as server:
         print(server.psql("select version();"))
         print(server.psql("create extension if not exists vector; "
                           "select extversion from pg_extension where extname='vector';"))
 ```
 <!-- /quickstart -->
+
+When running as root, PostgreSQL runs as the unprivileged `pgserver` system user
+(created automatically). pgserver never widens the permissions of parent directories,
+so every ancestor of the data directory must already be reachable by that user; the
+example marks its temporary directory traversable (`0711`) for exactly this reason.
+The same applies to the installed package, which holds the PostgreSQL binaries: as
+root, install it where `pgserver` can reach it (for example in a virtualenv that is
+not under `/root`). Running as a regular user needs none of this.
 
 On Unix the upstream API disables TCP and selects a Unix socket directory.
 Use a separate data directory per test worker and keep one server alive per
