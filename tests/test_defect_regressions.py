@@ -1,4 +1,4 @@
-"""Regression tests for six PostgresServer defects (see CHANGELOG):
+"""Regression tests for seven PostgresServer defects (see CHANGELOG):
 
 1. psql() must raise on a failing SQL statement instead of succeeding silently, even when
    a user startup file (psqlrc) turns ON_ERROR_STOP off.
@@ -15,6 +15,8 @@
 6. Root startup with an unreachable runtime socket directory must fall back to a fresh
     private directory under the system temp directory instead of refusing or widening
     any parent directory.
+7. The unix-socket connection URI must carry the server's port, so clients reach this
+    server's socket (.s.PGSQL.<port>) even when the server does not run on the default port.
 """
 import os
 import platform
@@ -24,6 +26,7 @@ import subprocess
 import tempfile
 import types
 from pathlib import Path
+from urllib.parse import quote
 
 import psutil
 import pytest
@@ -402,3 +405,15 @@ def test_private_socket_dir_removed_after_stop_and_failed_start(tmp_path, monkey
     with pytest.raises(subprocess.CalledProcessError):
         pgserver.get_server(tmp_path / 'pgdata')
     assert len(made) == 2 and not made[-1].exists()
+
+
+def test_unix_socket_uri_includes_port(tmp_path):
+    """The socket URI must name the server's port; the TCP URI already does."""
+    lines = ['99999999', str(tmp_path / 'pgdata'), '0', '5433', str(tmp_path / 'sock'), '', '', 'ready']
+    info = PostmasterInfo(lines)
+    uri = info.get_uri(database='testdb')
+    assert uri == f"postgresql://postgres:@/testdb?host={quote(str(tmp_path / 'sock'), safe='/')}&port=5433"
+
+    tcp_lines = ['99999999', str(tmp_path / 'pgdata'), '0', '5433', '', 'localhost', '', 'ready']
+    tcp_info = PostmasterInfo(tcp_lines)
+    assert tcp_info.get_uri(database='testdb') == 'postgresql://postgres:@localhost:5433/testdb'

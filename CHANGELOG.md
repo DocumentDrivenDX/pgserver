@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Include the server's port in the unix-socket connection URI returned by `get_uri`
+  (`...?host=<socket-dir>&port=<port>`), so clients connect to this server's socket
+  (.s.PGSQL.<port>) instead of the default-port socket when the server does not run on
+  port 5432. TCP URIs are unchanged.
 - Verify postmaster process identity before trusting `postmaster.pid`: trust only a live
   process named `postgres` whose working directory is PGDATA, or whose `-D` argument is when the
   working directory is unreadable, as when running as root (start-time lines are ignored,
