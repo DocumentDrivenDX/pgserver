@@ -48,6 +48,13 @@ PGVECTOR_TAG ?= v0.8.6
 PGVECTOR_SHA256 ?= 10bf9938906e5d643bbc4a7eea104b6f57ba4898e5b76b20e60484ea1d5a7f8f
 PGVECTOR_URL := https://github.com/pgvector/pgvector/archive/refs/tags/$(PGVECTOR_TAG).tar.gz
 PGVECTOR_DIR := pgvector-$(PGVECTOR_TAG)
+# pgvector installs its extension module into $(INSTALL_PREFIX)/lib/postgresql/
+# under the platform's dynamic-library suffix.
+ifeq ($(shell uname -s),Darwin)
+DLSUFFIX := .dylib
+else
+DLSUFFIX := .so
+endif
 
 $(PGVECTOR_DIR).tar.gz:
 	curl -fL -o $@ $(PGVECTOR_URL)
@@ -61,14 +68,14 @@ $(PGVECTOR_DIR)/Makefile: $(PGVECTOR_DIR).tar.gz
 	mkdir -p ../src/pgserver/licenses
 	cp $(PGVECTOR_DIR)/LICENSE ../src/pgserver/licenses/pgvector.txt
 
-$(INSTALL_PREFIX)/lib/vector.so: $(PGVECTOR_DIR)/Makefile $(INSTALL_PREFIX)/bin/postgres
+$(INSTALL_PREFIX)/lib/postgresql/vector$(DLSUFFIX): $(PGVECTOR_DIR)/Makefile $(INSTALL_PREFIX)/bin/postgres
 	unset MAKELEVEL && unset MAKEFLAGS && unset MFLAGS \
 		&& export PG_CONFIG=$(INSTALL_PREFIX)/bin/pg_config \
 		&& $(MAKE) -C $(PGVECTOR_DIR) -j$(JOBS) OPTFLAGS="" \
 		&& $(MAKE) -C $(PGVECTOR_DIR) install
 
 .PHONY: pgvector
-pgvector: postgres $(INSTALL_PREFIX)/lib/vector.so
+pgvector: postgres $(INSTALL_PREFIX)/lib/postgresql/vector$(DLSUFFIX)
 
 ### other
 .PHONY: clean clean-all
