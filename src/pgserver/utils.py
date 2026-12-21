@@ -187,16 +187,16 @@ if platform.system() != 'Windows':
             prefix = prefix.parent
 
     def make_private_socket_dir(username : str) -> Path:
-        """ Create a fresh directory under the system temp directory for use as a unix
+        """ Create a fresh directory under /tmp for use as a unix
             socket directory: created atomically (so no other user can pre-create or
             replace it), handed to `username`, mode 0700. No parent directory is ever
-            modified; the system temp directory is expected to be traversable already.
+            modified; /tmp is used regardless of TMPDIR, which may be private or too long.
             Requires root to give the directory to `username`.
         """
         import os
         import tempfile
 
-        path = Path(tempfile.mkdtemp(prefix='pgserver_socket_'))
+        path = Path(tempfile.mkdtemp(prefix='pgserver_socket_', dir='/tmp'))
         entry = ensure_user_exists(username)
         os.chown(path, entry.pw_uid, entry.pw_gid)
         path.chmod(0o700)
@@ -218,6 +218,15 @@ if platform.system() != 'Windows':
                 path.chmod(path.stat().st_mode | flag)
 
         _helper(path)
+
+def remove_private_socket_dir(socket_dir : Optional[Path]) -> None:
+    """ Remove a directory made by make_private_socket_dir, if it is one and is empty.
+    """
+    if socket_dir is not None and socket_dir.name.startswith('pgserver_socket_'):
+        try:
+            socket_dir.rmdir()
+        except OSError as err:
+            _logger.warning(f"Could not remove socket directory {socket_dir}: {err}")
 
 class DiskList:
     """ A list of integers stored in a file on disk.

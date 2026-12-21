@@ -341,8 +341,8 @@ def test_root_long_path_socket_falls_back_to_private_temp_dir(tmp_path, monkeypa
 
     result = postgres_server_mod.resolve_root_socket_dir(candidate, 'pgserver')
     try:
-        assert result.parent == Path(tempfile.gettempdir()), \
-            f"fallback must live under the system temp directory, got {result}"
+        assert result.parent == Path('/tmp'), \
+            f"fallback must live under /tmp, got {result}"
         assert result.name.startswith('pgserver_socket_')
         assert oct(result.stat().st_mode & 0o777) == '0o700', \
             "fallback socket directory must be private to its owner"
@@ -359,3 +359,26 @@ def test_root_long_path_socket_falls_back_to_private_temp_dir(tmp_path, monkeypa
         assert postgres_server_mod.resolve_root_socket_dir(reachable, 'pgserver') == reachable
     finally:
         shutil.rmtree(result, ignore_errors=True)
+
+
+@pytest.mark.skipif(platform.system() == 'Windows', reason='Unix sockets are POSIX-only.')
+def test_private_socket_dir_removed_after_stop_and_failed_start(tmp_path, monkeypatch):
+    """A private temp socket directory must not outlive its server or a failed start."""
+    made = []
+
+    def private_dir(pgdata, runtime_path):
+        made.append(Path(tempfile.mkdtemp(prefix='pgserver_socket_', dir='/tmp')))
+        return made[-1]
+
+    monkeypatch.setattr(postgres_server_mod, 'find_suitable_socket_dir', private_dir)
+    with pgserver.get_server(tmp_path / 'pgdata', cleanup_mode='stop'):
+        assert made[-1].exists()
+    assert not made[-1].exists()
+
+    def failing_pg_ctl(args, **kwargs):
+        raise subprocess.CalledProcessError(1, 'pg_ctl')
+
+    monkeypatch.setattr(postgres_server_mod, 'pg_ctl', failing_pg_ctl)
+    with pytest.raises(subprocess.CalledProcessError):
+        pgserver.get_server(tmp_path / 'pgdata')
+    assert len(made) == 2 and not made[-1].exists()

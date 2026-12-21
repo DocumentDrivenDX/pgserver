@@ -12,7 +12,7 @@ import threading
 import time
 
 from ._commands import POSTGRES_BIN_PATH, initdb, pg_ctl
-from .utils import find_suitable_port, find_suitable_socket_dir, DiskList, PostmasterInfo, process_is_running
+from .utils import find_suitable_port, find_suitable_socket_dir, DiskList, PostmasterInfo, process_is_running, remove_private_socket_dir
 
 if platform.system() != 'Windows':
     from .utils import (ensure_user_exists, ensure_folder_permissions, ensure_user_can_traverse,
@@ -25,7 +25,7 @@ if platform.system() != 'Windows':
         """ Make the fallback socket directory usable for a server started as root:
             hand it to `username` and verify that user can reach it. When an ancestor
             directory blocks the user (e.g. the 0700 /run/user/0 runtime parent), return
-            a fresh private directory under the system temp directory instead of
+            a fresh private directory under /tmp instead of
             refusing or widening anything. Requires root.
         """
         import pwd
@@ -34,7 +34,7 @@ if platform.system() != 'Windows':
         os.chown(socket_dir, pw_entry.pw_uid, pw_entry.pw_gid)
         if not user_can_traverse(socket_dir, username):
             _logger.info(f"Socket directory {socket_dir} is unreachable for user '{username}'; "
-                         f"using a fresh private directory under the system temp directory.")
+                         f"using a fresh private directory under /tmp.")
             return make_private_socket_dir(username)
         return socket_dir
 
@@ -188,7 +188,7 @@ class PostgresServer:
                     # The fallback socket directory holds the trust-authenticated server
                     # socket: hand it to the server's system user (it is created with mode
                     # 0700), and move the socket into a fresh private directory under the
-                    # system temp directory when an ancestor directory blocks that user,
+                    # /tmp when an ancestor directory blocks that user,
                     # rather than widening any parent directory.
                     socket_dir = resolve_root_socket_dir(socket_dir, self.system_user)
 
@@ -217,9 +217,11 @@ class PostgresServer:
                 # outer timeout must exceed that or a slow start raises prematurely.
                 pg_ctl(pg_ctl_args,pgdata=self.pgdata, user=self.system_user, timeout=120)
             except subprocess.CalledProcessError as err:
+                remove_private_socket_dir(socket_dir)
                 _logger.error(f"Failed to start server.\nShowing contents of postgres server log ({self.log.absolute()}) below:\n{self.log.read_text()}")
                 raise err
             except subprocess.TimeoutExpired as err:
+                remove_private_socket_dir(socket_dir)
                 _logger.error(f"Timeout starting server.\nShowing contents of postgres server log ({self.log.absolute()}) below:\n{self.log.read_text()}")
                 raise err
 
@@ -288,6 +290,8 @@ class PostgresServer:
                             pass
                         if self._postmaster_info.process.is_running():
                             self._postmaster_info.process.kill()
+
+                remove_private_socket_dir(self._postmaster_info.socket_dir)
 
             if self.cleanup_mode == 'stop':
                 return
