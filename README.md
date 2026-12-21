@@ -60,7 +60,8 @@ import pgserver
 
 with TemporaryDirectory(prefix="pg-") as root:
     # Running as root? PostgreSQL then runs as its own unprivileged system user
-    # (`pgserver`, created automatically), and pgserver refuses to start rather than
+    # (`pgserver`, created automatically except on macOS, where you must create it
+    # yourself), and pgserver refuses to start rather than
     # widen parent directories: make the temporary directory traversable (executable,
     # but not listable) for that user.
     os.chmod(root, 0o711)
@@ -72,9 +73,11 @@ with TemporaryDirectory(prefix="pg-") as root:
 <!-- /quickstart -->
 
 When running as root, PostgreSQL runs as the unprivileged `pgserver` system user
-(created automatically). pgserver never widens the permissions of parent directories,
-so every ancestor of the data directory must already be reachable by that user; the
-example marks its temporary directory traversable (`0711`) for exactly this reason.
+(created automatically; macOS has no `useradd`, so there you must create the `pgserver`
+user first or startup fails with an error telling you so). pgserver never widens the
+permissions of parent directories, so every ancestor of the data directory must already
+be reachable by that user; the example marks its temporary directory traversable (`0711`)
+for exactly this reason.
 The same applies to the installed package, which holds the PostgreSQL binaries: as
 root, install it where `pgserver` can reach it (for example in a virtualenv that is
 not under `/root`). Running as a regular user needs none of this.
