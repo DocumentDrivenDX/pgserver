@@ -1,4 +1,4 @@
-"""Regression tests for seven PostgresServer defects (see CHANGELOG):
+"""Regression tests for nine PostgresServer defects (see CHANGELOG):
 
 1. psql() must raise on a failing SQL statement instead of succeeding silently, even when
    a user startup file (psqlrc) turns ON_ERROR_STOP off.
@@ -17,7 +17,9 @@
     any parent directory.
 7. The unix-socket connection URI must carry the server's port, so clients reach this
     server's socket (.s.PGSQL.<port>) even when the server does not run on the default port.
-8. The pgvector make target must point at the extension module where pgvector actually
+8. On macOS a missing root-startup system user must raise a clear error telling the
+   operator to create it, instead of failing with FileNotFoundError from `useradd`.
+9. The pgvector make target must point at the extension module where pgvector actually
     installs it (lib/postgresql/vector with the platform suffix), so an up-to-date build
     is not rebuilt on every make.
 """
@@ -463,3 +465,28 @@ def test_pgvector_make_target_skips_up_to_date_build(tmp_path):
     # an up-to-date tree must run none of them.
     assert 'OPTFLAGS' not in output
     assert 'PG_CONFIG' not in output
+
+
+def test_missing_user_on_macos_raises_instead_of_calling_useradd(monkeypatch):
+    """On macOS a missing server system user must give a clear instruction to
+    create it, not fail with a bare FileNotFoundError from the absent `useradd`."""
+    import pwd
+    import pgserver.utils as utils_mod
+
+    def no_such_user(name):
+        raise KeyError(name)
+
+    monkeypatch.setattr(pwd, 'getpwnam', no_such_user)
+    monkeypatch.setattr(utils_mod.platform, 'system', lambda: 'Darwin')
+
+    def forbid_subprocess(*args, **kwargs):
+        raise AssertionError(f"must not attempt to create users on macOS: {args}")
+
+    monkeypatch.setattr(utils_mod.subprocess, 'run', forbid_subprocess)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        utils_mod.ensure_user_exists('pgserver_absent_user_fixture')
+
+    message = str(excinfo.value)
+    assert 'pgserver_absent_user_fixture' in message
+    assert 'create' in message.lower()
