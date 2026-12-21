@@ -6,9 +6,9 @@
   (delete mode only) now waits briefly for those processes, kills any survivors, and otherwise
   keeps the data directory with a warning instead of deleting it underneath live PostgreSQL
   processes. Processes that have exited but are not yet reaped do not count as survivors.
-  Known limitation: if the postmaster is already dead (reaped) while its backends are
-  still alive, delete cleanup still removes PGDATA; a postmaster that exited but was
-  never reaped (zombie) is handled.
+  Known limitation: If the postmaster has already exited (reaped or not) while its
+  backends are still alive, delete cleanup can still remove PGDATA; an unreaped
+  postmaster by itself does not block deletion.
 - Include the server's port in the unix-socket connection URI returned by `get_uri`
   (`...?host=<socket-dir>&port=<port>`), so clients connect to this server's socket
   (.s.PGSQL.<port>) instead of the default-port socket when the server does not run on
