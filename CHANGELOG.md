@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Export `pgserver.POSTGRES_BIN_PATH` again: the attribute documented in UPSTREAM-README as
+  part of the caller API is re-exported from the package (`src/pgserver/__init__.py`), so
+  `import pgserver; pgserver.POSTGRES_BIN_PATH` works instead of raising `AttributeError`.
 - Keep PGDATA when delete cleanup cannot stop the server: if `pg_ctl stop` fails and the
   postmaster or its backends are still running after the terminate/kill fallback, cleanup
   (delete mode only) now waits briefly for those processes, kills any survivors, and otherwise
