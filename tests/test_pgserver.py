@@ -16,6 +16,7 @@ from sqlalchemy_utils import database_exists, create_database
 import logging
 import os
 import sys
+import tempfile
 
 from .conftest import make_traversable_tempdir, traversable_tmpdir
 
