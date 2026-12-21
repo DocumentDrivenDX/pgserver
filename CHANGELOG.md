@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Keep PGDATA when delete cleanup cannot stop the server: if `pg_ctl stop` fails and the
+  postmaster or its backends are still running after the terminate/kill fallback, cleanup
+  (delete mode only) now waits briefly for those processes, kills any survivors, and otherwise
+  keeps the data directory with a warning instead of deleting it underneath live PostgreSQL
+  processes. Processes that have exited but are not yet reaped do not count as survivors.
+  Known limitation: If the postmaster has already exited (reaped or not) while its
+  backends are still alive, delete cleanup can still remove PGDATA; an unreaped
+  postmaster by itself does not block deletion.
 - Include the server's port in the unix-socket connection URI returned by `get_uri`
   (`...?host=<socket-dir>&port=<port>`), so clients connect to this server's socket
   (.s.PGSQL.<port>) instead of the default-port socket when the server does not run on
