@@ -148,25 +148,22 @@ class PostgresServer:
         """
 
         postmaster_info = PostmasterInfo.read_from_pgdata(self.pgdata)
-        if postmaster_info is not None and postmaster_info.is_running():
+        if postmaster_info is not None and postmaster_info.identity == 'running':
             _logger.info(f"a postgres server is already running: {postmaster_info=} {postmaster_info.process=}")
             self._postmaster_info = postmaster_info
         else:
-            if postmaster_info is not None and postmaster_info.process is None:
-                _logger.warning(f"found a postmaster.pid file whose pid is dead or belongs to an unrelated "
-                                f"process (reused pid): {postmaster_info=}. Removing the stale pid file.")
-            elif postmaster_info is not None:
-                _logger.info(f"found a postmaster.pid file, but the server is not running: {postmaster_info=}")
-            if postmaster_info is not None:
-                # The recorded pid is not this postmaster (dead or reused by another process),
-                # so removing the file cannot affect any real server of this cluster, and
-                # pg_ctl start would otherwise fail with "lock file postmaster.pid already exists".
-                try:
-                    (self.pgdata / 'postmaster.pid').unlink()
-                except FileNotFoundError:
-                    pass
             if postmaster_info is None:
                 _logger.info(f"no postmaster.pid file found in {self.pgdata}")
+            elif postmaster_info.identity == 'unknown':
+                # The live process behind the pid could not be identified (eg AccessDenied):
+                # keep the file and let postgres itself handle the lock file.
+                _logger.warning(f"found a postmaster.pid file whose process identity is unknown: {postmaster_info=}. Keeping the file.")
+            else:
+                # The pid is dead ('dead') or provably belongs to an unrelated process ('foreign'),
+                # so removing the file cannot affect any real server of this cluster, and pg_ctl
+                # start would otherwise fail with "lock file postmaster.pid already exists".
+                _logger.warning(f"postmaster.pid is stale ({postmaster_info=}). Removing it.")
+                (self.pgdata / 'postmaster.pid').unlink(missing_ok=True)
 
             if platform.system() != 'Windows':
                 # use sockets to avoid any future conflict with port numbers
@@ -206,6 +203,7 @@ class PostgresServer:
                 _logger.error(f"Timeout starting server.\nShowing contents of postgres server log ({self.log.absolute()}) below:\n{self.log.read_text()}")
                 raise err
 
+            deadline = time.monotonic() + 120
             while True:
                 # in Windows, when there is a postmaster.pid,  init_ctl seems to return
                 # but the file is not immediately updated, here we wait until the file shows
@@ -216,6 +214,9 @@ class PostgresServer:
                 if pinfo is not None and pinfo.is_running() and pinfo.status == 'ready':
                     self._postmaster_info = pinfo
                     break
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f'Server did not report ready within 120 s after pg_ctl returned; '
+                                       f'last check: {pinfo=}; log: {self.log}')
 
                 _logger.info(f'not ready yet... waiting a bit more...')
                 time.sleep(1.)
@@ -254,7 +255,7 @@ class PostgresServer:
 
             assert self.cleanup_mode in ['stop', 'delete']
             if self._postmaster_info is not None:
-                if self._postmaster_info.process is not None and self._postmaster_info.process.is_running():
+                if self._postmaster_info.process.is_running():
                     try:
                         pg_ctl(['-w', 'stop'], pgdata=self.pgdata, user=self.system_user)
                         stopped = True

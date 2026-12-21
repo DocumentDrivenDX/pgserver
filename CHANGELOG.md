@@ -1,9 +1,13 @@
 # Changelog
 
 ## Unreleased
-- Verify postmaster process identity before trusting `postmaster.pid`: a pid reused by an
-  unrelated process is no longer attached to or signalled; the stale pid file is removed so a
-  fresh server starts instead of failing with "lock file already exists".
+- Verify postmaster process identity before trusting `postmaster.pid`: trust only a live
+  process named `postgres` whose working directory is PGDATA (start-time lines are ignored,
+  so clock steps cannot cause a healthy server to be discarded); a pid provably reused by an
+  unrelated process is no longer attached to or signalled and its stale pid file is removed so
+  a fresh server starts instead of failing with "lock file already exists", while a process
+  whose identity cannot be read (e.g. `AccessDenied`) leaves the file alone.
+- Bound the readiness wait loop after `pg_ctl start` with a 120 s timeout.
 - Run `PostgresServer.psql()` with `-X` and `ON_ERROR_STOP=1`, so a failed statement raises
   instead of being swallowed (a user startup file such as psqlrc cannot turn error handling back off).
 - Raise the `pg_ctl start` subprocess timeout from 10 s to 120 s, so it no longer fires before

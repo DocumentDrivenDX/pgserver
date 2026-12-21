@@ -6,6 +6,7 @@ import subprocess
 import json
 import logging
 import hashlib
+import os
 import socket
 import platform
 import stat
@@ -64,46 +65,36 @@ class PostmasterInfo:
         self.process = None # will be not None if process is running
         self._init_process_meta()
 
-    def _init_process_meta(self) -> Optional[psutil.Process]:
-        if self.pid is None:
-            return
+    def _init_process_meta(self) -> None:
+        """ Determine whether the recorded pid is this cluster's postmaster and record
+            the outcome in self.identity:
+            'running'  a live process named postgres whose working directory is this pgdata
+                       (the postmaster chdirs into PGDATA); the process is attached below;
+            'foreign'  a live process provably not this postmaster (reused pid);
+            'dead'     no such process;
+            'unknown'  identity cannot be read (eg AccessDenied): neither trusted nor discarded.
+        """
+        self.identity = 'unknown'
         try:
             process = psutil.Process(self.pid)
         except psutil.NoSuchProcess:
+            self.identity = 'dead'
             return
         except psutil.AccessDenied:
-            # cannot read enough about the process to verify its identity,
-            # so treat it as not ours rather than attach to or signal an unknown process.
             return
 
-        if not self._process_is_this_postmaster(process):
-            # The pid belongs to a live process, but not to this cluster's postmaster:
-            # the postmaster.pid file is stale and its pid was reused (e.g. after a crash
-            # or a container restart). Leave self.process unset so the caller starts a new server.
-            return
-
-        self.process = process
-
-    def _process_is_this_postmaster(self, process : psutil.Process) -> bool:
-        """ Verify that the process behind self.pid really is this cluster's postmaster.
-
-        A stale postmaster.pid (server died without removing it, e.g. crash, power loss,
-        container restart) may hold a pid the OS has since reused for an unrelated process.
-        Trust the pid only when the executable is postgres and the process creation time
-        matches the start time recorded in the pid file.
-        """
         try:
-            name = process.name()
-            create_time = datetime.datetime.fromtimestamp(process.create_time())
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            return False
+            name = process.name().lower().removesuffix('.exe')
+            cwd = os.path.realpath(process.cwd())
+        except (OSError, NotImplementedError, psutil.Error):
+            # identity unknown: do not trust or discard anything based on guesses
+            return
 
-        executable = name.lower().removesuffix('.exe')
-        if executable != 'postgres':
-            return False
-
-        # allow small skew between process creation and the recorded start time
-        return abs(create_time - self.start_time) <= datetime.timedelta(seconds=2)
+        if name == 'postgres' and cwd == os.path.realpath(str(self.pgdata)):
+            self.identity = 'running'
+            self.process = process
+        else:
+            self.identity = 'foreign'
 
     def is_running(self) -> bool:
         return self.process is not None and self.process.is_running()
