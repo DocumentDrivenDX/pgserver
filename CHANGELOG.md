@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Keep shared PostgreSQL servers usable until the last handle closes, and discard
+  stale handle PIDs left by killed processes during cleanup.
 - Pending PyPI / GitHub Release tags for `pgserver-pg17` (`17.12.0`) and `pgserver-pg16` (`16.16.0`).
 - Align `release_tag` metadata with `pgserver-pgNN-vX.Y.Z`, validate it in the release workflow,
   fail closed if a README version row is missing in `scripts/update-postgres.py`, and close

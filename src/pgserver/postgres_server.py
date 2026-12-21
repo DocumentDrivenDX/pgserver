@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Optional, Dict, Union
+from typing import Optional, Union
 import shutil
 import shlex
 import atexit
@@ -8,6 +8,7 @@ import os
 import logging
 import platform
 import psutil
+import threading
 import time
 
 from ._commands import POSTGRES_BIN_PATH, initdb, pg_ctl
@@ -24,7 +25,8 @@ class PostgresServer:
     import platformdirs
     import fasteners
 
-    _instances : Dict[Path, 'PostgresServer'] = {}
+    _handles: dict[tuple[Path, int], list['PostgresServer']] = {}
+    _thread_lock = threading.Lock()
 
     # NB home does not always support locking, eg NFS or LUSTRE (eg some clusters)
     # so, use user_runtime_path instead, which seems to be in a local filesystem
@@ -34,11 +36,9 @@ class PostgresServer:
 
     def __init__(self, pgdata : Path, *, cleanup_mode : Optional[str] = 'stop'):
         """ Initializes the postgresql server instance.
-            Constructor is intended to be called directly, use get_server() instead.
+            Use get_server() to acquire a handle.
         """
-        assert cleanup_mode in [None, 'stop', 'delete']
-
-        self.pgdata = pgdata
+        self.pgdata = pgdata.expanduser().resolve()
         self.log = self.pgdata / 'log'
 
         # postgres user name, NB not the same as system user name
@@ -57,13 +57,24 @@ class PostgresServer:
         self.cleanup_mode = cleanup_mode
         self._postmaster_info : Optional[PostmasterInfo] = None
         self._count = 0
+        self._closed = False
+        self._owner_pid = os.getpid()
+        self._handle_key = (self.pgdata, self._owner_pid)
 
-        atexit.register(self._cleanup)
-        with self._lock:
-            self._instances[self.pgdata] = self
-            self.ensure_pgdata_inited()
-            self.ensure_postgres_running()
-            self.global_process_id_list.get_and_add(os.getpid())
+        with self._thread_lock, self._lock:
+            handles = self._handles.get(self._handle_key)
+            if handles:
+                self.cleanup_mode = handles[0].cleanup_mode
+                self._postmaster_info = handles[0]._postmaster_info
+                handles.append(self)
+            else:
+                assert cleanup_mode in [None, 'stop', 'delete']
+                self.pgdata.mkdir(exist_ok=True)
+                self.ensure_pgdata_inited()
+                self.ensure_postgres_running()
+                self.global_process_id_list.get_and_add(self._owner_pid)
+                self._handles[self._handle_key] = [self]
+            atexit.register(self._cleanup)
 
     def get_postmaster_info(self) -> PostmasterInfo:
         assert self._postmaster_info is not None
@@ -202,15 +213,29 @@ class PostgresServer:
         assert self._postmaster_info.status == 'ready'
 
     def _cleanup(self) -> None:
-        with self._lock:
-            pids = self.global_process_id_list.get_and_remove(os.getpid())
+        if self._closed or self._owner_pid != os.getpid():
+            return
+        with self._thread_lock, self._lock:
+            if self._closed:
+                return
+            handles = self._handles[self._handle_key]
+            if len(handles) > 1:
+                handles.remove(self)
+                self._closed = True
+                return
+
+            registered_pids = self.global_process_id_list.get()
+            pids = [pid for pid in registered_pids
+                    if pid != self._owner_pid and process_is_running(pid)]
+            if registered_pids:
+                self.global_process_id_list.put(pids)
+            del self._handles[self._handle_key]
+            self._closed = True
             _logger.info(f"exiting {os.getpid()} remaining {pids=}")
-            if pids != [os.getpid()]: # includes case where already cleaned up
+            if pids or self._owner_pid not in registered_pids:
                 return
 
             _logger.info(f"cleaning last handle for server: {self.pgdata}")
-            # last handle is being removed
-            del self._instances[self.pgdata]
             if self.cleanup_mode is None: # done
                 return
 
@@ -239,7 +264,6 @@ class PostgresServer:
 
             assert self.cleanup_mode == 'delete'
             shutil.rmtree(str(self.pgdata))
-            atexit.unregister(self._cleanup)
 
     def psql(self, command : str) -> str:
         """ Runs a psql command on this server. The command is passed to psql via stdin.
@@ -256,12 +280,13 @@ class PostgresServer:
     def __exit__(self, exc_type, exc_val, exc_tb):
         self._count -= 1
         if self._count <= 0:
-            self._cleanup()
+            self.cleanup()
 
     def cleanup(self) -> None:
-        """ Stops the postgresql server and removes the pgdata directory.
+        """ Releases this handle. The last handle applies the cleanup mode.
         """
         self._cleanup()
+        atexit.unregister(self._cleanup)
 
 
 def get_server(pgdata : Union[Path,str] , cleanup_mode : Optional[str] = 'stop' ) -> PostgresServer:
@@ -272,6 +297,7 @@ def get_server(pgdata : Union[Path,str] , cleanup_mode : Optional[str] = 'stop' 
         cleanup_mode: If 'stop', the server will be stopped when the last handle is closed (default)
                         If 'delete', the server will be stopped and the pgdata directory will be deleted.
                         If None, the server will not be stopped or deleted.
+                        The first handle in a process sets the mode for overlapping handles.
 
         To create a temporary server, use mkdtemp() to create a temporary directory and pass it as pg_data,
         and set cleanup_mode to 'delete'.
@@ -282,11 +308,5 @@ def get_server(pgdata : Union[Path,str] , cleanup_mode : Optional[str] = 'stop' 
 
     if not pgdata.parent.exists():
         raise FileNotFoundError(f"Parent directory of pgdata does not exist: {pgdata.parent}")
-
-    if not pgdata.exists():
-        pgdata.mkdir(parents=False, exist_ok=False)
-
-    if pgdata in PostgresServer._instances:
-        return PostgresServer._instances[pgdata]
 
     return PostgresServer(pgdata, cleanup_mode=cleanup_mode)

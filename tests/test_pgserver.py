@@ -161,14 +161,34 @@ def test_reentrant(template_pgdata):
             with pgserver.get_server(tmpdir) as pg:
                 pid = _check_server(pg)
                 with pgserver.get_server(tmpdir) as pg2:
-                    assert pg2 is pg
-                    _check_server(pg)
+                    assert pg2.get_pid() == pid
+                    with pg2:
+                        _check_server(pg2)
+                    _check_server(pg2)
 
                 _check_server(pg)
 
             assert not process_is_running(pid)
             assert pg.pgdata.exists()
         finally:
+            _kill_server(pid)
+
+def test_cleanup_shared_handles(template_pgdata):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _copy_pgdata(template_pgdata, tmpdir)
+        first = pgserver.get_server(tmpdir, cleanup_mode='delete')
+        pid = first.get_pid()
+        try:
+            with pgserver.get_server(tmpdir, cleanup_mode='stop') as second:
+                assert second.get_pid() == pid
+                first.cleanup()
+                first.cleanup()
+                assert _check_server(second) == pid
+
+            assert not process_is_running(pid)
+            assert not first.pgdata.exists()
+        finally:
+            first.cleanup()
             _kill_server(pid)
 
 def _start_server_in_separate_process(pgdata, queue_in : Optional[mp.Queue], queue_out : mp.Queue, cleanup_mode : Optional[str]):
@@ -437,3 +457,32 @@ def test_multiprocess_shared(template_pgdata):
             assert not process_is_running(server_pid_parent)
     finally:
         _kill_server(pid)
+
+def test_cleanup_after_handle_process_is_killed(template_pgdata):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        _copy_pgdata(template_pgdata, tmpdir)
+        with pgserver.get_server(tmpdir) as pg:
+            pid = pg.get_pid()
+            queue_to_child = _MP_CTX.Queue()
+            queue_from_child = _MP_CTX.Queue()
+            child = _MP_CTX.Process(
+                target=_start_server_in_separate_process,
+                args=(tmpdir, queue_to_child, queue_from_child, 'stop'),
+            )
+            try:
+                child.start()
+                assert queue_from_child.get(timeout=30) == pid
+                child.kill()
+                child.join(timeout=10)
+                assert not child.is_alive()
+                assert _check_server(pg) == pid
+                pg.cleanup()
+                assert not process_is_running(pid)
+                assert pg.global_process_id_list.get() == []
+            finally:
+                if child.is_alive():
+                    child.kill()
+                    child.join(timeout=10)
+                queue_to_child.close()
+                queue_from_child.close()
+                _kill_server(pid)
