@@ -423,41 +423,76 @@ def test_unix_socket_uri_includes_port(tmp_path):
     assert tcp_info.get_uri(database='testdb') == 'postgresql://postgres:@localhost:5433/testdb'
 
 
-def test_delete_cleanup_keeps_pgdata_when_postgres_processes_survive_stop(tmp_path, monkeypatch, caplog):
-    """Delete cleanup must not remove PGDATA while postgres processes are still alive.
+class _StubProcess:
+    """Stand-in for a postgres process whose behaviour the test scenario configures."""
+    def __init__(self, pid : int, *, zombie : bool = False, exits_on_kill : bool = False,
+                 kill_error : Exception = None):
+        self.pid = pid
+        self.zombie = zombie
+        self.exits_on_kill = exits_on_kill
+        self.kill_error = kill_error
+        self.kill_calls = 0
+    def is_running(self) -> bool:
+        return True
+    def status(self) -> str:
+        return psutil.STATUS_ZOMBIE if self.zombie else 'running'
+    def terminate(self):
+        pass
+    def wait(self, timeout):
+        raise psutil.TimeoutExpired('postgres', timeout)
+    def kill(self):
+        self.kill_calls += 1
+        if self.kill_error is not None:
+            raise self.kill_error
+    def has_exited(self) -> bool:
+        # A process counts as gone once it was successfully signalled and is configured
+        # to exit; a zombie has already exited and only awaits reaping by its parent.
+        return self.exits_on_kill and self.kill_error is None
 
-    When `pg_ctl stop` fails and the terminate/kill fallback cannot reap the postmaster
-    or its backends, deleting PGDATA would pull the data directory out from under live
-    processes; cleanup must keep the directory and warn instead.
+
+SCENARIOS = {
+    # Neither process ever exits: PGDATA must be kept.
+    'survivors_never_exit': dict(zombie=False, exits_on_kill=False, kill_error=None),
+    # The kill fallback works: survivors are killed, then they exit and deletion proceeds.
+    'survivors_exited_after_kill': dict(zombie=False, exits_on_kill=True, kill_error=None),
+    # Exited but unreaped: a zombie must not block deletion.
+    'zombie_survivor_does_not_block': dict(zombie=True, exits_on_kill=False, kill_error=None),
+    # Killing is refused and the process stays: PGDATA must be kept.
+    'kill_access_denied': dict(zombie=False, exits_on_kill=False,
+                               kill_error=psutil.AccessDenied(pid=4242, name='postgres')),
+}
+
+
+@pytest.mark.parametrize('scenario', sorted(SCENARIOS))
+def test_delete_cleanup_pgdata_removal_tracks_live_processes(tmp_path, monkeypatch, caplog, scenario):
+    """Delete cleanup removes PGDATA only when no postgres process is left alive.
+
+    Survivors of a failed stop are force-killed, and once they exit the deletion proceeds;
+    a process that exited but is not yet reaped (zombie) does not block deletion; a survivor
+    whose state cannot be verified (kill refused, AccessDenied) keeps PGDATA.
     """
+    expect_deleted = scenario in ('survivors_exited_after_kill', 'zombie_survivor_does_not_block')
+
     pgdata = tmp_path / 'pgdata'
     pgdata.mkdir()
 
     removed = []
-
-    class _StubProcess:
-        """A postgres process that stays alive no matter what signal it receives."""
-        def __init__(self, pid : int):
-            self.pid = pid
-        def is_running(self) -> bool:
-            return True
-        def terminate(self):
-            pass
-        def wait(self, timeout):
-            raise psutil.TimeoutExpired('postgres', timeout)
-        def kill(self):
-            pass
-
-    postmaster = _StubProcess(4242)
-    backend = _StubProcess(4343)
+    options = SCENARIOS[scenario]
+    postmaster = _StubProcess(4242, **options)
+    backend = _StubProcess(4343, **options)
     postmaster.children = lambda recursive=True: [backend]
 
     def fake_pg_ctl(args, **kwargs):
         raise subprocess.CalledProcessError(1, args)
 
+    wait_calls = []
     def fake_wait_procs(procs, timeout=None):
-        # Nothing ever exits: every process handed in is still alive, none are gone.
-        return [], list(procs)
+        wait_calls.append([p.pid for p in procs])
+        if len(wait_calls) == 1:
+            # First wait: nothing has exited yet.
+            return [], list(procs)
+        # Later waits: whichever processes were successfully signalled and exit are gone.
+        return [], [p for p in procs if not p.has_exited()]
 
     monkeypatch.setattr(postgres_server_mod, 'pg_ctl', fake_pg_ctl)
     monkeypatch.setattr(postgres_server_mod.psutil, 'wait_procs', fake_wait_procs)
@@ -482,8 +517,17 @@ def test_delete_cleanup_keeps_pgdata_when_postgres_processes_survive_stop(tmp_pa
 
     postgres_server_mod.PostgresServer._cleanup(dummy)
 
-    assert not removed, \
-        f'PGDATA was deleted while postgres processes were still alive: {removed}'
-    assert pgdata.exists()
-    assert any('did not exit' in record.message for record in caplog.records), \
-        'cleanup must warn when it keeps PGDATA because processes survived'
+    # Both the postmaster and its captured backend were signalled as survivors.
+    assert postmaster.kill_calls >= 1
+    assert backend.kill_calls >= 1
+
+    if expect_deleted:
+        assert removed == [str(pgdata)], \
+            f'deletion must proceed once no live process remains: {removed}'
+        assert not any('did not exit' in record.message for record in caplog.records)
+    else:
+        assert not removed, \
+            f'PGDATA was deleted while a postgres process was still alive: {removed}'
+        assert pgdata.exists()
+        assert any('did not exit' in record.message for record in caplog.records), \
+            'cleanup must warn when it keeps PGDATA because processes survived'

@@ -284,17 +284,19 @@ class PostgresServer:
                 return
 
             assert self.cleanup_mode in ['stop', 'delete']
+            deleting = self.cleanup_mode == 'delete'
             stuck : list[psutil.Process] = []
             if self._postmaster_info is not None:
                 process = self._postmaster_info.process
                 if process.is_running():
-                    # Capture the postmaster's children now: once the postmaster exits, they are
-                    # reparented and no longer reachable through it. A busy backend can outlive a
-                    # failed stop / kill, and PGDATA must not be deleted underneath a live process.
-                    try:
-                        procs = [process, *process.children(recursive=True)]
-                    except psutil.NoSuchProcess:
-                        procs = [process]
+                    # Capture the postmaster's children now (delete mode only): once the
+                    # postmaster exits, they are reparented and no longer reachable through it.
+                    procs = None
+                    if deleting:
+                        try:
+                            procs = [process, *process.children(recursive=True)]
+                        except psutil.NoSuchProcess:
+                            procs = [process]
 
                     try:
                         pg_ctl(['-w', 'stop'], pgdata=self.pgdata, user=self.system_user)
@@ -311,16 +313,33 @@ class PostgresServer:
                         except psutil.TimeoutExpired:
                             pass
                         if process.is_running():
-                            process.kill()
+                            try:
+                                process.kill()
+                            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                                pass
 
-                    _, alive = psutil.wait_procs(procs, timeout=5)
-                    for proc in alive:
-                        try:
-                            proc.kill()
-                        except psutil.NoSuchProcess:
-                            pass
-                    _, alive = psutil.wait_procs(alive, timeout=3)
-                    stuck = [proc for proc in alive if proc.is_running()]
+                    if deleting:
+                        # PGDATA must not be deleted underneath a live postgres process: wait
+                        # for the postmaster and the captured children, force-kill any survivors,
+                        # and keep the directory if anything is still running afterwards.
+                        _, alive = psutil.wait_procs(procs, timeout=5)
+                        for proc in alive:
+                            try:
+                                proc.kill()
+                            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                                pass
+                        _, alive = psutil.wait_procs(alive, timeout=3)
+                        for proc in alive:
+                            try:
+                                # A zombie has exited (it only awaits reaping by its parent),
+                                # so it cannot be writing to PGDATA. A process whose state
+                                # cannot be read counts as a survivor.
+                                if proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
+                                    stuck.append(proc)
+                            except psutil.NoSuchProcess:
+                                pass
+                            except psutil.AccessDenied:
+                                stuck.append(proc)
 
                 remove_private_socket_dir(self._postmaster_info.socket_dir)
 
