@@ -185,7 +185,9 @@ class PostgresServer:
 
             try:
                 _logger.info(f"running pg_ctl... {pg_ctl_args=}")
-                pg_ctl(pg_ctl_args,pgdata=self.pgdata, user=self.system_user, timeout=10)
+                # NB pg_ctl -w itself waits up to ~60s for the server to start, so the
+                # outer timeout must exceed that or a slow start raises prematurely.
+                pg_ctl(pg_ctl_args,pgdata=self.pgdata, user=self.system_user, timeout=120)
             except subprocess.CalledProcessError as err:
                 _logger.error(f"Failed to start server.\nShowing contents of postgres server log ({self.log.absolute()}) below:\n{self.log.read_text()}")
                 raise err
@@ -267,9 +269,11 @@ class PostgresServer:
 
     def psql(self, command : str) -> str:
         """ Runs a psql command on this server. The command is passed to psql via stdin.
+            Raises subprocess.CalledProcessError if any statement in the command fails,
+            since psql runs with ON_ERROR_STOP (errors would otherwise only appear on stderr).
         """
         executable = POSTGRES_BIN_PATH / 'psql'
-        stdout = subprocess.check_output([str(executable), self.get_uri()],
+        stdout = subprocess.check_output([str(executable), '--set', 'ON_ERROR_STOP=1', self.get_uri()],
                                          input=command.encode())
         return stdout.decode("utf-8")
 
