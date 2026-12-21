@@ -6,6 +6,8 @@ import subprocess
 import pgserver
 from pgserver._commands import POSTGRES_BIN_PATH
 
+from .conftest import traversable_tmpdir
+
 INFO = json.loads((Path(pgserver.__file__).parent / '_build_info.json').read_text())
 
 
@@ -30,9 +32,9 @@ def test_release_runtime(tmp_path):
 
 
 def test_short_socket_path_with_spaces_and_quotes():
-    from tempfile import TemporaryDirectory
     # macOS's usual long pytest path can select a different cache socket path.
-    with TemporaryDirectory(prefix="pg space ' ", dir='/tmp') as root:
+    # Traversable for the server user when the suite runs as root (see conftest).
+    with traversable_tmpdir(prefix="pg space ' ") as root:
         data = Path(root) / 'retained data'
         with pgserver.get_server(data) as server:
             assert server.get_postmaster_info().socket_dir == data.resolve()

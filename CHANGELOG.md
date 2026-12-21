@@ -4,11 +4,17 @@
 - Refuse root startup instead of widening ancestor directory permissions: when the server's
   system user cannot reach the data directory or the PostgreSQL binary directory, startup now
   fails with an error naming the directory that blocks access, rather than adding read and
-  traverse bits to every parent up to the filesystem root.
+  traverse bits to every parent up to the filesystem root. Root users with a private ancestor
+  directory (e.g. a 0700 home or `/run/user/0`) now get an error instead of a permission change.
+- Fall back to a private socket directory when the runtime location is unreachable as root: if
+  the long-path fallback directory sits under an ancestor the server's user cannot traverse,
+  the trust socket moves into a fresh directory under the system temp directory (mode `0700`,
+  owned by the server's user) instead of refusing startup or widening any parent.
 - Keep the long-path trust socket private to the server's user: the fallback socket directory
   is created with mode `0700` (and owned by the server's system user when running as root,
   instead of mode `0777`), and the server starts with `unix_socket_permissions=0700`, so the
-  socket is no longer reachable by other local users.
+  socket is no longer reachable by other local users. An already-running server keeps its
+  previous socket permissions until it is restarted.
 - Run `PostgresServer.psql()` with `-X` and `ON_ERROR_STOP=1`, so a failed statement raises
   instead of being swallowed (a user startup file such as psqlrc cannot turn error handling back off).
 - Raise the `pg_ctl start` subprocess timeout from 10 s to 120 s, so it no longer fires before

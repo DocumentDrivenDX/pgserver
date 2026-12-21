@@ -155,26 +155,18 @@ if platform.system() != 'Windows':
     def user_can_traverse(directory : Path, username : str) -> bool:
         """ Check whether `username` can traverse (search) `directory`, ie reach entries
             within it, without reading or listing its contents.
-            Never changes any permissions.
+            Never changes any permissions. Runs `test -x` as the target user, so access
+            controls such as ACLs are honoured as well; switching users requires root,
+            the only context in which this check is performed.
         """
-        import os
-        import pwd
-
         try:
-            entry = pwd.getpwnam(username)
-        except KeyError:
+            completed = subprocess.run(['test', '-x', str(directory)],
+                                       user=username, capture_output=True)
+        except (KeyError, PermissionError, OSError, ValueError):
+            # Cannot become the user (missing account, insufficient privilege): treat
+            # the location as unreachable instead of assuming access.
             return False
-
-        st = directory.stat()
-        if st.st_uid == entry.pw_uid:
-            return bool(st.st_mode & stat.S_IXUSR)
-        try:
-            groups = set(os.getgrouplist(username, entry.pw_gid))
-        except (AttributeError, OSError, OverflowError):
-            groups = {entry.pw_gid}
-        if st.st_gid in groups:
-            return bool(st.st_mode & stat.S_IXGRP)
-        return bool(st.st_mode & stat.S_IXOTH)
+        return completed.returncode == 0
 
     def ensure_user_can_traverse(path : Path, username : str) -> None:
         """ Ensure `username` can traverse from the filesystem root down to `path`.
@@ -193,6 +185,22 @@ if platform.system() != 'Windows':
             if prefix == prefix.parent: # reached file system root
                 break
             prefix = prefix.parent
+
+    def make_private_socket_dir(username : str) -> Path:
+        """ Create a fresh directory under the system temp directory for use as a unix
+            socket directory: created atomically (so no other user can pre-create or
+            replace it), handed to `username`, mode 0700. No parent directory is ever
+            modified; the system temp directory is expected to be traversable already.
+            Requires root to give the directory to `username`.
+        """
+        import os
+        import tempfile
+
+        path = Path(tempfile.mkdtemp(prefix='pgserver_socket_'))
+        entry = ensure_user_exists(username)
+        os.chown(path, entry.pw_uid, entry.pw_gid)
+        path.chmod(0o700)
+        return path
 
     def ensure_folder_permissions(path: Path, flag : int):
         """ Ensure target user can read,  and execute the folder.

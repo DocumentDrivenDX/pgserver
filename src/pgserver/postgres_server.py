@@ -15,9 +15,29 @@ from ._commands import POSTGRES_BIN_PATH, initdb, pg_ctl
 from .utils import find_suitable_port, find_suitable_socket_dir, DiskList, PostmasterInfo, process_is_running
 
 if platform.system() != 'Windows':
-    from .utils import ensure_user_exists, ensure_folder_permissions, ensure_user_can_traverse
+    from .utils import (ensure_user_exists, ensure_folder_permissions, ensure_user_can_traverse,
+                        user_can_traverse, make_private_socket_dir)
 
 _logger = logging.getLogger('pgserver')
+
+if platform.system() != 'Windows':
+    def resolve_root_socket_dir(socket_dir : Path, username : str) -> Path:
+        """ Make the fallback socket directory usable for a server started as root:
+            hand it to `username` and verify that user can reach it. When an ancestor
+            directory blocks the user (e.g. the 0700 /run/user/0 runtime parent), return
+            a fresh private directory under the system temp directory instead of
+            refusing or widening anything. Requires root.
+        """
+        import pwd
+
+        pw_entry = pwd.getpwnam(username)
+        os.chown(socket_dir, pw_entry.pw_uid, pw_entry.pw_gid)
+        if not user_can_traverse(socket_dir, username):
+            _logger.info(f"Socket directory {socket_dir} is unreachable for user '{username}'; "
+                         f"using a fresh private directory under the system temp directory.")
+            return make_private_socket_dir(username)
+        return socket_dir
+
 
 class PostgresServer:
     """ Provides a common interface for interacting with a server.
@@ -166,14 +186,11 @@ class PostgresServer:
 
                 if self.system_user is not None and socket_dir != self.pgdata:
                     # The fallback socket directory holds the trust-authenticated server
-                    # socket: make it private to the server's system user (never world
-                    # writable), and refuse rather than widen ancestor directories if
-                    # the user cannot already reach it.
-                    ensure_user_can_traverse(socket_dir, self.system_user)
-                    import pwd
-                    pw_entry = pwd.getpwnam(self.system_user)
-                    os.chown(socket_dir, pw_entry.pw_uid, pw_entry.pw_gid)
-                    socket_dir.chmod(0o700)
+                    # socket: hand it to the server's system user (it is created with mode
+                    # 0700), and move the socket into a fresh private directory under the
+                    # system temp directory when an ancestor directory blocks that user,
+                    # rather than widening any parent directory.
+                    socket_dir = resolve_root_socket_dir(socket_dir, self.system_user)
 
                 pg_ctl_args = ['-w',  # wait for server to start
                         '-o', '-h ""',  # no listening on any IP addresses (forwarded to postgres exec) see man postgres for -hj
