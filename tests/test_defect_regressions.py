@@ -425,6 +425,8 @@ def test_unix_socket_uri_includes_port(tmp_path):
 
 def test_pgvector_make_target_skips_up_to_date_build(tmp_path):
     """make pgvector must be a no-op once lib/postgresql/vector.<suffix> exists."""
+    if platform.system() == 'Windows' or shutil.which('make') is None:
+        pytest.skip('this test drives GNU make, which is not available here')
     repo_root = Path(__file__).resolve().parents[1]
     makefile_text = (repo_root / 'pgbuild' / 'Makefile').read_text()
     tag = re.search(r'^PGVECTOR_TAG\s*\?=\s*(\S+)', makefile_text, re.M).group(1)
@@ -440,6 +442,7 @@ def test_pgvector_make_target_skips_up_to_date_build(tmp_path):
     suffix = '.dylib' if platform.system() == 'Darwin' else '.so'
     stamps = [
         build_dir / f'postgresql-{version}.tar.gz',
+        build_dir / f'pgvector-{tag}.tar.gz',
         build_dir / f'pgvector-{tag}' / 'Makefile',
         build_dir / f'postgresql-{version}' / 'configure',
         build_dir / f'postgresql-{version}' / 'config.status',
