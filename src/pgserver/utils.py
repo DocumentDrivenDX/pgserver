@@ -152,20 +152,44 @@ if platform.system() != 'Windows':
 
         return entry
 
-    def ensure_prefix_permissions(path: Path):
-        """ Ensure target user can traverse prefix to path
-            Permissions for everyone will be increased to ensure traversal.
+    def user_can_traverse(directory : Path, username : str) -> bool:
+        """ Check whether `username` can traverse (search) `directory`, ie reach entries
+            within it, without reading or listing its contents.
+            Never changes any permissions.
         """
-        # ensure path exists and user exists
-        assert path.exists()
+        import os
+        import pwd
+
+        try:
+            entry = pwd.getpwnam(username)
+        except KeyError:
+            return False
+
+        st = directory.stat()
+        if st.st_uid == entry.pw_uid:
+            return bool(st.st_mode & stat.S_IXUSR)
+        try:
+            groups = set(os.getgrouplist(username, entry.pw_gid))
+        except (AttributeError, OSError, OverflowError):
+            groups = {entry.pw_gid}
+        if st.st_gid in groups:
+            return bool(st.st_mode & stat.S_IXGRP)
+        return bool(st.st_mode & stat.S_IXOTH)
+
+    def ensure_user_can_traverse(path : Path, username : str) -> None:
+        """ Ensure `username` can traverse from the filesystem root down to `path`.
+            Permissions of `path` and of its ancestors are never modified. Raises a
+            PermissionError naming the ancestor directory that blocks access.
+        """
         prefix = path.parent
-        # chmod g+rx,o+rx: enable other users to traverse prefix folders
-        g_rx_o_rx = stat.S_IRGRP |  stat.S_IROTH | stat.S_IXGRP | stat.S_IXOTH
         while True:
-            curr_permissions = prefix.stat().st_mode
-            ensure_permissions = curr_permissions | g_rx_o_rx
-            # TODO: are symlinks handled ok here?
-            prefix.chmod(ensure_permissions)
+            if not user_can_traverse(prefix, username):
+                raise PermissionError(
+                    f"Cannot run PostgreSQL as system user '{username}': user '{username}' "
+                    f"cannot reach '{path}' because ancestor directory '{prefix}' does not "
+                    f"allow it traversal (execute) permission. pgserver never widens the "
+                    f"permissions of ancestor directories; please adjust '{prefix}', or run "
+                    f"from a location the user can already reach.")
             if prefix == prefix.parent: # reached file system root
                 break
             prefix = prefix.parent
@@ -260,6 +284,11 @@ def find_suitable_socket_dir(pgdata, runtime_path) -> Path:
     ok_path = None
     for path in candidate_socket_dir:
         path.mkdir(parents=True, exist_ok=True)
+        if path != pgdata:
+            # Fallback directories hold the trust-authenticated server socket. Keep them
+            # private to this user regardless of umask or a pre-existing wider mode, so
+            # that no other user can reach the socket through this directory.
+            path.chmod(0o700)
         # name used by postgresql for domain socket is .s.PGSQL.5432
         if socket_name_length_ok(path / '.s.PGSQL.5432'):
             ok_path = path

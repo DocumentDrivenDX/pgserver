@@ -15,7 +15,7 @@ from ._commands import POSTGRES_BIN_PATH, initdb, pg_ctl
 from .utils import find_suitable_port, find_suitable_socket_dir, DiskList, PostmasterInfo, process_is_running
 
 if platform.system() != 'Windows':
-    from .utils import ensure_user_exists, ensure_prefix_permissions, ensure_folder_permissions
+    from .utils import ensure_user_exists, ensure_folder_permissions, ensure_user_can_traverse
 
 _logger = logging.getLogger('pgserver')
 
@@ -99,8 +99,11 @@ class PostgresServer:
             import pwd
             import stat
             assert self.system_user is not None
-            ensure_prefix_permissions(self.pgdata)
-            ensure_prefix_permissions(POSTGRES_BIN_PATH)
+            # Never widen the permissions of ancestor directories: if the server's
+            # system user cannot already reach these locations, refuse with an error
+            # naming the directory that blocks access.
+            ensure_user_can_traverse(self.pgdata, self.system_user)
+            ensure_user_can_traverse(POSTGRES_BIN_PATH, self.system_user)
 
             read_perm = stat.S_IRGRP | stat.S_IROTH
             execute_perm = stat.S_IXGRP | stat.S_IXOTH
@@ -162,12 +165,20 @@ class PostgresServer:
                 socket_dir = find_suitable_socket_dir(self.pgdata, self.runtime_path)
 
                 if self.system_user is not None and socket_dir != self.pgdata:
-                    ensure_prefix_permissions(socket_dir)
-                    socket_dir.chmod(0o777)
+                    # The fallback socket directory holds the trust-authenticated server
+                    # socket: make it private to the server's system user (never world
+                    # writable), and refuse rather than widen ancestor directories if
+                    # the user cannot already reach it.
+                    ensure_user_can_traverse(socket_dir, self.system_user)
+                    import pwd
+                    pw_entry = pwd.getpwnam(self.system_user)
+                    os.chown(socket_dir, pw_entry.pw_uid, pw_entry.pw_gid)
+                    socket_dir.chmod(0o700)
 
                 pg_ctl_args = ['-w',  # wait for server to start
                         '-o', '-h ""',  # no listening on any IP addresses (forwarded to postgres exec) see man postgres for -hj
                         '-o',  '-k ' + shlex.quote(str(socket_dir)), # socket option (forwarded to postgres exec) see man postgres for -k
+                        '-o', '-c unix_socket_permissions=0700', # keep the trust socket private to its owner
                         '-l', str(self.log), # log location: set to pgdata dir also
                         'start' # action
                 ]
