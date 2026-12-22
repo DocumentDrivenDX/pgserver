@@ -29,7 +29,7 @@ def template_pgdata() -> Path:
     try:
         with pgserver.get_server(template_dir, cleanup_mode="stop") as pg:
             assert (pg.pgdata / "PG_VERSION").exists()
-        for name in (".handle_pids.json", "log", "postmaster.pid"):
+        for name in (".handle_pids.json", ".cleanup_mode", "log", "postmaster.pid"):
             (template_dir / name).unlink(missing_ok=True)
         yield template_dir
     finally:

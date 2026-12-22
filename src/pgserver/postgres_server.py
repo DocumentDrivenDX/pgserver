@@ -41,6 +41,18 @@ if platform.system() != 'Windows':
         return socket_dir
 
 
+_MODE_RANK = {None: 0, 'stop': 1, 'delete': 2}
+
+
+def _stored_cleanup_mode(pgdata : Path) -> Optional[str]:
+    """Returns the mode recorded in pgdata/.cleanup_mode: 'absent' if unreadable, None if malformed."""
+    try:
+        value = (pgdata / '.cleanup_mode').read_text().strip()
+    except OSError:
+        return 'absent'
+    return value if value in ('stop', 'delete') else None
+
+
 class PostgresServer:
     """Provides a common interface for interacting with a server."""
     import platformdirs
@@ -85,6 +97,7 @@ class PostgresServer:
                 self.pgdata.mkdir(exist_ok=True)
                 self.ensure_pgdata_inited()
                 self.ensure_postgres_running()
+                self._record_cleanup_mode()
                 self.global_process_id_list.get_and_add(self._owner_pid)
                 self._handles[self._handle_key] = [self]
             atexit.register(self._cleanup)
@@ -209,6 +222,15 @@ class PostgresServer:
         assert self._postmaster_info.is_running()
         assert self._postmaster_info.status == 'ready'
 
+    def _record_cleanup_mode(self) -> None:
+        stored = _stored_cleanup_mode(self.pgdata)
+        if stored != 'absent' and _MODE_RANK[self.cleanup_mode] >= _MODE_RANK[stored]:
+            return
+        path = self.pgdata / '.cleanup_mode'
+        tmp = path.with_name(f'.cleanup_mode.{self._owner_pid}.tmp')
+        tmp.write_text(str(self.cleanup_mode))
+        os.replace(tmp, path)
+
     def _cleanup(self) -> None:
         if self._closed or self._owner_pid != os.getpid():
             return
@@ -233,11 +255,15 @@ class PostgresServer:
                 return
 
             _logger.info(f"cleaning last handle for server: {self.pgdata}")
-            if self.cleanup_mode is None:
+            mode = self.cleanup_mode
+            stored = _stored_cleanup_mode(self.pgdata)
+            if stored != 'absent' and _MODE_RANK[stored] < _MODE_RANK[mode]:
+                mode = stored
+            if mode is None:
                 return
 
-            assert self.cleanup_mode in ['stop', 'delete']
-            deleting = self.cleanup_mode == 'delete'
+            assert mode in ['stop', 'delete']
+            deleting = mode == 'delete'
             stuck : list[psutil.Process] = []
             if self._postmaster_info is not None:
                 process = self._postmaster_info.process
@@ -288,10 +314,10 @@ class PostgresServer:
 
                 remove_private_socket_dir(self._postmaster_info.socket_dir)
 
-            if self.cleanup_mode == 'stop':
+            if mode == 'stop':
                 return
 
-            assert self.cleanup_mode == 'delete'
+            assert mode == 'delete'
             if stuck:
                 _logger.warning(f"PostgreSQL processes {sorted(p.pid for p in stuck)} did not exit; "
                                 f"keeping {self.pgdata} instead of deleting it under a running process.")
@@ -324,7 +350,10 @@ def get_server(pgdata : Union[Path,str] , cleanup_mode : Optional[str] = 'stop' 
     """Returns a handle to the PostgreSQL server for pgdata, creating it if needed.
 
     cleanup_mode: 'stop' stops the server when the last handle closes (default);
-    'delete' also removes pgdata; None leaves it running. The first handle sets the mode.
+    'delete' also removes pgdata; None leaves it running. The first handle in a process sets
+    that process's mode. A data directory kept by any process is kept: the most conservative mode
+    (None, then 'stop', then 'delete') recorded in pgdata applies, so an explicit 'delete' never
+    removes data another process asked to keep.
     """
     if isinstance(pgdata, str):
         pgdata = Path(pgdata)

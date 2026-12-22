@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- Keep data another process asked to keep: each handle records its cleanup mode in
+  `PGDATA/.cleanup_mode` (None, then `stop`, then `delete`, most conservative wins) and the
+  last handle to close applies the more conservative of its own mode and the recorded one, so a
+  `delete` handle exiting last no longer removes PGDATA created by a `cleanup_mode=None`
+  process. A malformed file keeps the data.
 - Report the original startup error when the server log cannot be read: if `pg_ctl start`
   fails or times out and PGDATA's log file is missing, unreadable, or not UTF-8, the logged
   output now includes a `<log unreadable: ...>` note instead of raising a second exception
