@@ -124,16 +124,18 @@ class PostmasterInfo:
         if database is None:
             database = user
 
+        encoded_database = quote(database, safe='')
+
         if self.socket_dir is not None:
             host = f"?host={quote(str(self.socket_dir), safe='/')}"
             if self.port is not None:
                 # Without the port, clients connect to the default-port socket
                 # (.s.PGSQL.5432) instead of this server's socket.
                 host += f"&port={self.port}"
-            return f"postgresql://{user}:@/{database}{host}"
+            return f"postgresql://{user}:@/{encoded_database}{host}"
         elif self.port is not None:
             assert self.hostname is not None
-            return f"postgresql://{user}:@{self.hostname}:{self.port}/{database}"
+            return f"postgresql://{user}:@{self.hostname}:{self.port}/{encoded_database}"
         else:
             raise RuntimeError("postmaster.pid does not contain port or socket information")
 

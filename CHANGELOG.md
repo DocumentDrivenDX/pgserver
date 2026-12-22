@@ -66,6 +66,11 @@
   `useradd`, so instead of failing with a bare `FileNotFoundError`, startup now reports that
   pgserver cannot create the account automatically and asks the operator to create the `pgserver`
   user first. Non-macOS behavior is unchanged.
+- Percent-encode the database name in the connection URIs returned by `get_uri`:
+  names containing reserved characters such as spaces, `?`, `%` or `#` were previously placed
+  into the URI unencoded, breaking it or changing its meaning; they are now quoted
+  (`quote(database, safe="")`) and round-trip back to the original name through standard URL
+  parsing.
 
 ## 18.7.0
 - Published `pgserver-pg18` `18.7.0` (PostgreSQL 18.7, pgvector 0.8.6) to PyPI and GitHub Releases
