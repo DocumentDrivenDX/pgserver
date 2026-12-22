@@ -139,7 +139,7 @@ def test_start_error_report_survives_unreadable_log(tmp_path, monkeypatch):
     pgdata = tmp_path / 'pgdata'
     pgdata.mkdir()
     log = pgdata / 'log'
-    log.symlink_to(tmp_path / 'nowhere')  # dangling: reading raises FileNotFoundError
+    log.symlink_to(tmp_path / 'nowhere')
 
     def fake_pg_ctl(args, **kwargs):
         raise subprocess.CalledProcessError(1, 'pg_ctl')

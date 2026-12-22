@@ -2,8 +2,8 @@
 
 ## Unreleased
 - Report the original startup error when the server log cannot be read: if `pg_ctl start`
-  fails or times out and PGDATA's log file is missing, unreadable, or not UTF-8, the error
-  message now includes a `<log unreadable: ...>` note instead of raising a second exception
+  fails or times out and PGDATA's log file is missing, unreadable, or not UTF-8, the logged
+  output now includes a `<log unreadable: ...>` note instead of raising a second exception
   (`FileNotFoundError` and similar) that hid the real `CalledProcessError`/`TimeoutExpired`.
 - Export `pgserver.POSTGRES_BIN_PATH` again: the attribute documented in UPSTREAM-README as
   part of the caller API is re-exported from the package (`src/pgserver/__init__.py`), so
