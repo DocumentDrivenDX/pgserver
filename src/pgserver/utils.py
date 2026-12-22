@@ -145,15 +145,26 @@ def process_is_running(pid : int) -> bool:
 def entry_pid(entry) -> int:
     return entry[0] if isinstance(entry, list) else entry
 
+CREATE_TIME_TOLERANCE_SECONDS = 60.0
+
+def _create_time_matches(stored, current) -> bool:
+    try:
+        return abs(float(current) - float(stored)) <= CREATE_TIME_TOLERANCE_SECONDS
+    except (TypeError, ValueError):
+        return False
+
 def registered_pid_is_live(entry) -> bool:
-    if not isinstance(entry, list):
+    if not isinstance(entry, list) or len(entry) < 2:
         return False
     try:
-        return psutil.Process(entry[0]).create_time() == entry[1]
+        current = psutil.Process(int(entry[0])).create_time()
     except psutil.NoSuchProcess:
         return False
     except psutil.AccessDenied:
         return True
+    except (OSError, TypeError, ValueError, OverflowError):
+        return False
+    return _create_time_matches(entry[1], current)
 
 if platform.system() != 'Windows':
     def ensure_user_exists(username : str) -> Optional['pwd.struct_passwd']:
@@ -233,28 +244,38 @@ class DiskList:
     def __init__(self, path : Path):
         self.path = path
 
-    def get_and_add(self, value : int) -> List:
+    def get_and_add(self, value : int) -> List[typing.Union[int, list]]:
         old_values = self.get()
         values = old_values.copy()
-        if value not in [entry_pid(entry) for entry in values]:
+        replaced = False
+        for index, entry in enumerate(values):
+            if entry_pid(entry) != value:
+                continue
+            current = psutil.Process(value).create_time()
+            if not (isinstance(entry, list) and len(entry) >= 2 and _create_time_matches(entry[1], current)):
+                values[index] = [value, current]
+                replaced = True
+            break
+        else:
             values.append([value, psutil.Process(value).create_time()])
+            replaced = True
+        if replaced:
             self.put(values)
         return old_values
 
-    def get_and_remove(self, value : int) -> List[int]:
+    def get_and_remove(self, value : int) -> List[typing.Union[int, list]]:
         old_values = self.get()
-        values = old_values.copy()
-        if value in values:
-            values.remove(value)
+        values = [entry for entry in old_values if entry_pid(entry) != value]
+        if len(values) != len(old_values):
             self.put(values)
         return old_values
 
-    def get(self) -> List[int]:
+    def get(self) -> List[typing.Union[int, list]]:
         if not self.path.exists():
             return []
         return json.loads(self.path.read_text())
 
-    def put(self, values : List[int]) -> None:
+    def put(self, values : List[typing.Union[int, list]]) -> None:
         self.path.write_text(json.dumps(values))
 
 

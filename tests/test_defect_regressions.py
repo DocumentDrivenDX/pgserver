@@ -1,4 +1,5 @@
 import contextlib
+import json
 import os
 import platform
 import re
@@ -17,7 +18,7 @@ import pytest
 
 import pgserver
 import pgserver.postgres_server as postgres_server_mod
-from pgserver.utils import PostmasterInfo
+from pgserver.utils import DiskList, PostmasterInfo, registered_pid_is_live
 
 from .conftest import make_traversable_tempdir
 
@@ -667,3 +668,74 @@ def test_malformed_cleanup_mode_file_keeps_data():
         assert pgdata.exists()
     finally:
         _force_remove(pgdata)
+
+
+def test_registered_handle_with_shifted_create_time_counts_live():
+    """psutil create_time() re-reads boot_time() each call, so a system clock step
+    shifts it for a live process; a small shift must not mark the handle dead."""
+    current = psutil.Process().create_time()
+    assert registered_pid_is_live([os.getpid(), current - 5]) is True
+    assert registered_pid_is_live([os.getpid(), current + 5]) is True
+    assert registered_pid_is_live([os.getpid(), current - 61]) is False
+
+
+@pytest.mark.parametrize('entry', [
+    [5],
+    [],
+    ['a', 'b'],
+    [os.getpid(), 'not-a-number'],
+    [os.getpid(), None],
+    {'pid': os.getpid()},
+])
+def test_malformed_handle_entry_counts_dead_without_raising(entry):
+    assert registered_pid_is_live(entry) is False
+
+
+def test_bare_int_handle_entry_counts_dead():
+    assert registered_pid_is_live(os.getpid()) is False
+
+
+def test_registered_handle_access_denied_counts_live(monkeypatch):
+    current = psutil.Process().create_time()
+
+    def denied(pid):
+        raise psutil.AccessDenied(pid=pid)
+
+    monkeypatch.setattr(postgres_server_mod.psutil, 'Process', denied)
+    assert registered_pid_is_live([os.getpid(), current]) is True
+
+
+def test_get_and_add_refreshes_stale_entry_for_current_pid(tmp_path):
+    path = tmp_path / 'handle_pids.json'
+    stale = psutil.Process().create_time() - 120
+    path.write_text(json.dumps([[os.getpid(), stale]]))
+    disk_list = DiskList(path)
+    disk_list.get_and_add(os.getpid())
+
+    entries = json.loads(path.read_text())
+    assert len(entries) == 1 and isinstance(entries[0], list) and len(entries[0]) == 2
+    assert entries[0][0] == os.getpid()
+    assert abs(entries[0][1] - psutil.Process().create_time()) < 5, \
+        f'a stale create_time for the current pid must be refreshed, got {entries}'
+
+
+def test_get_and_add_refreshes_bare_int_entry_for_current_pid(tmp_path):
+    path = tmp_path / 'handle_pids.json'
+    path.write_text(json.dumps([os.getpid()]))
+    disk_list = DiskList(path)
+    disk_list.get_and_add(os.getpid())
+
+    entries = json.loads(path.read_text())
+    assert len(entries) == 1 and isinstance(entries[0], list) and len(entries[0]) == 2
+    assert entries[0][0] == os.getpid()
+    assert abs(entries[0][1] - psutil.Process().create_time()) < 5
+
+
+def test_get_and_add_leaves_matching_entry_untouched(tmp_path):
+    path = tmp_path / 'handle_pids.json'
+    original = [[os.getpid(), psutil.Process().create_time()]]
+    path.write_text(json.dumps(original))
+    disk_list = DiskList(path)
+    disk_list.get_and_add(os.getpid())
+
+    assert json.loads(path.read_text()) == original
