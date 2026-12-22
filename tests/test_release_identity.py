@@ -1,4 +1,3 @@
-"""Verify selected version, native contents and lifecycle from the installed wheel."""
 from importlib.metadata import version
 import json
 from pathlib import Path
@@ -32,8 +31,6 @@ def test_release_runtime(tmp_path):
 
 
 def test_short_socket_path_with_spaces_and_quotes():
-    # macOS's usual long pytest path can select a different cache socket path.
-    # Traversable for the server user when the suite runs as root (see conftest).
     with traversable_tmpdir(prefix="pg space ' ") as root:
         data = Path(root) / 'retained data'
         with pgserver.get_server(data) as server:

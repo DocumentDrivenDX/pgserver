@@ -17,20 +17,7 @@ import shutil
 _logger = logging.getLogger('pgserver')
 
 class PostmasterInfo:
-    """Struct with contents of the PGDATA/postmaster.pid file, contains information about the running server.
-    Example of file contents: (comments added for clarity)
-    cat /Users/orm/Library/Application Support/Postgres/var-15/postmaster.pid
-        ```
-        3072        # pid
-        /Users/orm/Library/Application Support/Postgres/var-15 # pgdata
-        1712346200  # start_time
-        5432    # port
-        /tmp # socker_dir, where .s.PGSQL.5432 is located
-        localhost # listening on this hostname
-        8826964     65536 # shared mem size?, shmget id (can deallocate with sysv_ipc.remove_shared_memory(shmget_id))
-        ready # server status
-        ```
-    """
+    """Parsed contents of the PGDATA/postmaster.pid file."""
 
     def __init__(self, lines : List[str]):
         _lines = ['pid', 'pgdata', 'start_time', 'port', 'socket_dir', 'hostname', 'shared_memory_info', 'status']
@@ -58,23 +45,13 @@ class PostmasterInfo:
         else:
             self.port = None
 
-        # not sure what this is in windows
         self.shmem_info = raw['shared_memory_info']
         self.status = raw['status']
 
-        self.process = None # will be not None if process is running
+        self.process = None
         self._init_process_meta()
 
     def _init_process_meta(self) -> None:
-        """ Determine whether the recorded pid is this cluster's postmaster and record
-            the outcome in self.identity:
-            'running'  a live process named postgres whose working directory is this pgdata
-                       (the postmaster chdirs into PGDATA), or, if that cannot be read (another
-                       user's process), whose -D argument is; the process is attached below;
-            'foreign'  a live process provably not this postmaster (reused pid);
-            'dead'     no such process;
-            'unknown'  identity cannot be read (eg AccessDenied): neither trusted nor discarded.
-        """
         self.identity = 'unknown'
         try:
             process = psutil.Process(self.pid)
@@ -92,13 +69,11 @@ class PostmasterInfo:
             try:
                 datadir = process.cwd()
             except psutil.AccessDenied:
-                # as root, the server runs as another user: its cwd may be unreadable
                 cmdline = process.cmdline()
                 datadir = cmdline[cmdline.index('-D') + 1]
                 if not os.path.isabs(datadir):
                     return
         except (OSError, ValueError, IndexError, NotImplementedError, psutil.Error):
-            # identity unknown: do not trust or discard anything based on guesses
             return
 
         if os.path.realpath(datadir) == os.path.realpath(str(self.pgdata)):
@@ -120,20 +95,19 @@ class PostmasterInfo:
         return cls(lines)
 
     def get_uri(self, user : str = 'postgres', database : Optional[str] = None) -> str:
-        """ Returns a connection uri string for the postgresql server using the information in postmaster.pid"""
         if database is None:
             database = user
+
+        encoded_database = quote(database, safe='')
 
         if self.socket_dir is not None:
             host = f"?host={quote(str(self.socket_dir), safe='/')}"
             if self.port is not None:
-                # Without the port, clients connect to the default-port socket
-                # (.s.PGSQL.5432) instead of this server's socket.
                 host += f"&port={self.port}"
-            return f"postgresql://{user}:@/{database}{host}"
+            return f"postgresql://{user}:@/{encoded_database}{host}"
         elif self.port is not None:
             assert self.hostname is not None
-            return f"postgresql://{user}:@{self.hostname}:{self.port}/{database}"
+            return f"postgresql://{user}:@{self.hostname}:{self.port}/{encoded_database}"
         else:
             raise RuntimeError("postmaster.pid does not contain port or socket information")
 
@@ -150,7 +124,6 @@ class PostmasterInfo:
     @property
     def socket_path(self) -> Optional[Path]:
         if self.socket_dir is not None:
-            # TODO: is the port always 5432 for the socket? or does it depend on the port in postmaster.pid?
             return self.socket_dir / f'.s.PGSQL.{self.port}'
         return None
 
@@ -171,10 +144,6 @@ def process_is_running(pid : int) -> bool:
 
 if platform.system() != 'Windows':
     def ensure_user_exists(username : str) -> Optional['pwd.struct_passwd']:
-        """ Ensure system user `username` exists.
-            Returns their pwentry if user exists, otherwise it creates a user through `useradd`.
-            Assume permissions to add users, eg run as root.
-        """
         import pwd
 
         try:
@@ -184,7 +153,6 @@ if platform.system() != 'Windows':
 
         if entry is None:
             if platform.system() == 'Darwin':
-                # macOS has no `useradd`; do not guess at account creation here.
                 raise RuntimeError(
                     f"Cannot run PostgreSQL as system user '{username}': the user "
                     f"'{username}' does not exist and macOS has no 'useradd' command, "
@@ -197,26 +165,14 @@ if platform.system() != 'Windows':
         return entry
 
     def user_can_traverse(directory : Path, username : str) -> bool:
-        """ Check whether `username` can traverse (search) `directory`, ie reach entries
-            within it, without reading or listing its contents.
-            Never changes any permissions. Runs `test -x` as the target user, so access
-            controls such as ACLs are honoured as well; switching users requires root,
-            the only context in which this check is performed.
-        """
         try:
             completed = subprocess.run(['test', '-x', str(directory)],
                                        user=username, capture_output=True)
         except (KeyError, PermissionError, OSError, ValueError):
-            # Cannot become the user (missing account, insufficient privilege): treat
-            # the location as unreachable instead of assuming access.
             return False
         return completed.returncode == 0
 
     def ensure_user_can_traverse(path : Path, username : str) -> None:
-        """ Ensure `username` can traverse from the filesystem root down to `path`.
-            Permissions of `path` and of its ancestors are never modified. Raises a
-            PermissionError naming the ancestor directory that blocks access.
-        """
         prefix = path.parent
         while True:
             if not user_can_traverse(prefix, username):
@@ -226,17 +182,11 @@ if platform.system() != 'Windows':
                     f"allow it traversal (execute) permission. pgserver never widens the "
                     f"permissions of ancestor directories; please adjust '{prefix}', or run "
                     f"from a location the user can already reach.")
-            if prefix == prefix.parent: # reached file system root
+            if prefix == prefix.parent:
                 break
             prefix = prefix.parent
 
     def make_private_socket_dir(username : str) -> Path:
-        """ Create a fresh directory under /tmp for use as a unix
-            socket directory: created atomically (so no other user can pre-create or
-            replace it), handed to `username`, mode 0700. No parent directory is ever
-            modified; /tmp is used regardless of TMPDIR, which may be private or too long.
-            Requires root to give the directory to `username`.
-        """
         import os
         import tempfile
 
@@ -247,10 +197,6 @@ if platform.system() != 'Windows':
         return path
 
     def ensure_folder_permissions(path: Path, flag : int):
-        """ Ensure target user can read,  and execute the folder.
-            Permissions for everyone will be increased to ensure traversal.
-        """
-        # read and traverse folder
         g_rx_o_rx = stat.S_IRGRP |  stat.S_IROTH | stat.S_IXGRP | stat.S_IXOTH
 
         def _helper(path: Path):
@@ -264,8 +210,6 @@ if platform.system() != 'Windows':
         _helper(path)
 
 def remove_private_socket_dir(socket_dir : Optional[Path]) -> None:
-    """ Remove a directory made by make_private_socket_dir, if it is one and is empty.
-    """
     if socket_dir is not None and socket_dir.name.startswith('pgserver_socket_'):
         try:
             socket_dir.rmdir()
@@ -273,8 +217,6 @@ def remove_private_socket_dir(socket_dir : Optional[Path]) -> None:
             _logger.warning(f"Could not remove socket directory {socket_dir}: {err}")
 
 class DiskList:
-    """ A list of integers stored in a file on disk.
-    """
     def __init__(self, path : Path):
         self.path = path
 
@@ -304,9 +246,6 @@ class DiskList:
 
 
 def socket_name_length_ok(socket_name : Path):
-    ''' checks whether a socket path is too long for domain sockets
-        on this system. Returns True if the socket path is ok, False if it is too long.
-    '''
     if socket_name.exists():
         return socket_name.is_socket()
 
@@ -323,17 +262,6 @@ def socket_name_length_ok(socket_name : Path):
         socket_name.unlink(missing_ok=True)
 
 def find_suitable_socket_dir(pgdata, runtime_path) -> Path:
-    """ Assumes server is not running. Returns a suitable directory for used as pg_ctl -o '-k ' option.
-        Usually, this is the same directory as the pgdata directory.
-        However, if the pgdata directory exceeds the maximum length for domain sockets on this system,
-        a different directory will be used.
-    """
-    # find a suitable directory for the domain socket
-    # 1. pgdata. simplest approach, but can be too long for unix socket depending on the path
-    # 2. runtime_path. This is a directory that is intended for storing runtime data.
-
-    # for shared folders, use a hash of the path to avoid collisions of different folders
-    # use a hash of the pgdata path combined with inode number to avoid collisions
     string_identifier = f'{pgdata}-{pgdata.stat().st_ino}'
     path_hash = hashlib.sha256(string_identifier.encode()).hexdigest()[:10]
 
@@ -346,11 +274,7 @@ def find_suitable_socket_dir(pgdata, runtime_path) -> Path:
     for path in candidate_socket_dir:
         path.mkdir(parents=True, exist_ok=True)
         if path != pgdata:
-            # Fallback directories hold the trust-authenticated server socket. Keep them
-            # private to this user regardless of umask or a pre-existing wider mode, so
-            # that no other user can reach the socket through this directory.
             path.chmod(0o700)
-        # name used by postgresql for domain socket is .s.PGSQL.5432
         if socket_name_length_ok(path / '.s.PGSQL.5432'):
             ok_path = path
             _logger.info(f"Using socket path: {path}")
@@ -364,7 +288,6 @@ def find_suitable_socket_dir(pgdata, runtime_path) -> Path:
     return ok_path
 
 def find_suitable_port(address : Optional[str] = None) -> int:
-    """Find an available TCP port."""
     if address is None:
         address = '127.0.0.1'
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

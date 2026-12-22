@@ -5,6 +5,10 @@
   fails or times out and PGDATA's log file is missing, unreadable, or not UTF-8, the logged
   output now includes a `<log unreadable: ...>` note instead of raising a second exception
   (`FileNotFoundError` and similar) that hid the real `CalledProcessError`/`TimeoutExpired`.
+- Stop treating `pg_dump` like `initdb` and `pg_ctl`: only `initdb` and `pg_ctl` require a
+  data directory and get `-D` prepended. Passing `pgdata` to `pg_dump` is now rejected with an
+  assertion instead of failing inside `pg_dump`, which has no `-D` option, so calls such as
+  `pgserver.pg_dump(["--version"])` work.
 - Export `pgserver.POSTGRES_BIN_PATH` again: the attribute documented in UPSTREAM-README as
   part of the caller API is re-exported from the package (`src/pgserver/__init__.py`), so
   `import pgserver; pgserver.POSTGRES_BIN_PATH` works instead of raising `AttributeError`.
@@ -66,6 +70,11 @@
   `useradd`, so instead of failing with a bare `FileNotFoundError`, startup now reports that
   pgserver cannot create the account automatically and asks the operator to create the `pgserver`
   user first. Non-macOS behavior is unchanged.
+- Percent-encode the database name in the connection URIs returned by `get_uri`:
+  names containing reserved characters such as spaces, `?`, `%` or `#` were previously placed
+  into the URI unencoded, breaking it or changing its meaning; they are now quoted
+  (`quote(database, safe="")`) and round-trip back to the original name through standard URL
+  parsing.
 
 ## 18.7.0
 - Published `pgserver-pg18` `18.7.0` (PostgreSQL 18.7, pgvector 0.8.6) to PyPI and GitHub Releases

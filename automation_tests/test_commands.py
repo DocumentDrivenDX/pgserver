@@ -35,7 +35,7 @@ class CommandExports(unittest.TestCase):
         expected = {"ecpg", "pg_restore", "pg_upgrade", "initdb", "pg_ctl", "pg_dump"}
         mod = _load_commands(sorted(f"{name}.exe" for name in expected))
         self.assertEqual(set(mod.__all__), expected)
-        for name in ("initdb", "pg_ctl", "pg_dump"):
+        for name in ("initdb", "pg_ctl"):
             with self.assertRaises(AssertionError):
                 getattr(mod, name)([])
         mock_result = MagicMock(args=[str(mod.POSTGRES_BIN_PATH / "pg_restore.exe"), "--version"])
@@ -46,6 +46,20 @@ class CommandExports(unittest.TestCase):
         self.assertEqual(
             mock_run.call_args.args[0],
             [str(mod.POSTGRES_BIN_PATH / "pg_restore.exe"), "--version"],
+        )
+
+    def test_pg_dump_builds_argv_without_data_dir_flag(self):
+        mod = _load_commands(["pg_dump"])
+        with self.assertRaises(AssertionError):
+            mod.pg_dump([], Path("/fake/pgdata"))
+        mock_result = MagicMock(args=[str(mod.POSTGRES_BIN_PATH / "pg_dump"), "--version"])
+        with patch.object(mod.subprocess, "run", return_value=mock_result) as mock_run:
+            output = mod.pg_dump(["--version"])
+        self.assertEqual(output, "")
+        mock_run.assert_called_once()
+        self.assertEqual(
+            mock_run.call_args.args[0],
+            [str(mod.POSTGRES_BIN_PATH / "pg_dump"), "--version"],
         )
 
 
