@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Stop treating `pg_dump` like `initdb` and `pg_ctl`: only `initdb` and `pg_ctl` require a
+  data directory and get `-D` prepended. Passing `pgdata` to `pg_dump` is now rejected with an
+  assertion instead of failing inside `pg_dump`, which has no `-D` option, so calls such as
+  `pgserver.pg_dump(["--version"])` work.
 - Export `pgserver.POSTGRES_BIN_PATH` again: the attribute documented in UPSTREAM-README as
   part of the caller API is re-exported from the package (`src/pgserver/__init__.py`), so
   `import pgserver; pgserver.POSTGRES_BIN_PATH` works instead of raising `AttributeError`.

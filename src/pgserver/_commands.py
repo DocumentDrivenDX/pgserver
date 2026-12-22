@@ -23,8 +23,11 @@ def create_command_function(pg_exe_name : str) -> Callable:
             Returns:
                 The stdout of the command as a string.
         """
-        if pg_exe_name.removesuffix('.exe') in ['initdb', 'pg_ctl', 'pg_dump']:
-           assert pgdata is not None, "pgdata must be provided for initdb, pg_ctl, and pg_dump"
+        exe_name = pg_exe_name.removesuffix('.exe')
+        if exe_name in ['initdb', 'pg_ctl']:
+            assert pgdata is not None, f"pgdata must be provided for {exe_name}"
+        if exe_name == 'pg_dump':
+            assert pgdata is None, "pgdata must not be provided for pg_dump"
 
         if pgdata is not None:
             args = ["-D", str(pgdata)] + args
