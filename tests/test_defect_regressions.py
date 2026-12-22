@@ -24,6 +24,8 @@
 10. The pgvector make target must point at the extension module where pgvector actually
     installs it (lib/postgresql/vector with the platform suffix), so an up-to-date build
     is not rebuilt on every make.
+11. The database name in the connection URI from `get_uri` must be percent-encoded, so
+    names containing spaces, `?`, `%` or `#` cannot break or change the meaning of the URI.
 """
 import contextlib
 import os
@@ -36,7 +38,7 @@ import tempfile
 import threading
 import types
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlparse
 
 import psutil
 import pytest
@@ -427,6 +429,24 @@ def test_unix_socket_uri_includes_port(tmp_path):
     tcp_lines = ['99999999', str(tmp_path / 'pgdata'), '0', '5433', '', 'localhost', '', 'ready']
     tcp_info = PostmasterInfo(tcp_lines)
     assert tcp_info.get_uri(database='testdb') == 'postgresql://postgres:@localhost:5433/testdb'
+
+
+def test_get_uri_percent_encodes_database_name(tmp_path):
+    """A database name with reserved characters must stay intact inside the URI."""
+    name = 'a b?c%41'
+
+    lines = ['99999999', str(tmp_path / 'pgdata'), '0', '5433', str(tmp_path / 'sock'), '', '', 'ready']
+    info = PostmasterInfo(lines)
+    uri = info.get_uri(database=name)
+    assert 'a%20b%3Fc%2541' in uri
+    parsed = urlparse(uri)
+    assert unquote(parsed.path.lstrip('/')) == name
+
+    tcp_lines = ['99999999', str(tmp_path / 'pgdata'), '0', '5433', '', 'localhost', '', 'ready']
+    tcp_info = PostmasterInfo(tcp_lines)
+    tcp_uri = tcp_info.get_uri(database=name)
+    assert 'a%20b%3Fc%2541' in tcp_uri
+    assert urlparse(tcp_uri).path == '/a%20b%3Fc%2541'
 
 
 def test_pgvector_make_target_skips_up_to_date_build(tmp_path):
