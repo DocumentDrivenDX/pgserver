@@ -142,6 +142,19 @@ def process_is_running(pid : int) -> bool:
     except psutil.AccessDenied:
         return True
 
+def entry_pid(entry) -> int:
+    return entry[0] if isinstance(entry, list) else entry
+
+def registered_pid_is_live(entry) -> bool:
+    if not isinstance(entry, list):
+        return False
+    try:
+        return psutil.Process(entry[0]).create_time() == entry[1]
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:
+        return True
+
 if platform.system() != 'Windows':
     def ensure_user_exists(username : str) -> Optional['pwd.struct_passwd']:
         import pwd
@@ -220,11 +233,11 @@ class DiskList:
     def __init__(self, path : Path):
         self.path = path
 
-    def get_and_add(self, value : int) -> List[int]:
+    def get_and_add(self, value : int) -> List:
         old_values = self.get()
         values = old_values.copy()
-        if value not in values:
-            values.append(value)
+        if value not in [entry_pid(entry) for entry in values]:
+            values.append([value, psutil.Process(value).create_time()])
             self.put(values)
         return old_values
 

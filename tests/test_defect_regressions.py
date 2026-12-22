@@ -528,6 +528,60 @@ def test_delete_cleanup_pgdata_removal_tracks_live_processes(tmp_path, monkeypat
             'cleanup must warn when it keeps PGDATA because processes survived'
 
 
+def test_last_handle_cleans_up_when_registered_pid_create_time_is_stale(tmp_path, monkeypatch):
+    if platform.system() == 'Windows':
+        pytest.skip('this test owns a real child process and relies on POSIX pid semantics')
+
+    pgdata = tmp_path / 'pgdata'
+    pgdata.mkdir()
+
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+    pids_file = [
+        [os.getpid(), psutil.Process().create_time()],
+        [child.pid, 1.0],
+    ]
+
+    postmaster = _StubProcess(4242)
+    postmaster.children = lambda recursive=True: []
+
+    stopped = []
+    def fake_pg_ctl(args, **kwargs):
+        stopped.append(args)
+
+    removed = []
+    monkeypatch.setattr(postgres_server_mod, 'pg_ctl', fake_pg_ctl)
+    monkeypatch.setattr(postgres_server_mod.psutil, 'wait_procs', lambda procs, timeout=None: ([], []))
+    monkeypatch.setattr(shutil, 'rmtree', lambda path, *args, **kwargs: removed.append(path))
+
+    class Dummy:
+        pass
+
+    dummy = Dummy()
+    dummy.pgdata = pgdata
+    dummy.system_user = None
+    dummy.cleanup_mode = 'delete'
+    dummy._closed = False
+    dummy._owner_pid = os.getpid()
+    dummy._handle_key = (pgdata, os.getpid())
+    dummy._thread_lock = threading.Lock()
+    dummy._lock = contextlib.nullcontext()
+    dummy._handles = {dummy._handle_key: [dummy]}
+    dummy.global_process_id_list = types.SimpleNamespace(
+        get=lambda: pids_file, put=lambda pids: None)
+    dummy._postmaster_info = types.SimpleNamespace(process=postmaster, socket_dir=None)
+
+    try:
+        postgres_server_mod.PostgresServer._cleanup(dummy)
+    finally:
+        child.kill()
+        child.wait()
+
+    assert any('stop' in args for args in stopped), \
+        f'a reused pid with a stale create_time must not block stopping the server: {stopped}'
+    assert removed == [str(pgdata)], \
+        f'a reused pid with a stale create_time must not keep PGDATA: {removed}'
+
+
 def test_missing_user_on_macos_raises_instead_of_calling_useradd(monkeypatch):
     import pwd
     import pgserver.utils as utils_mod
