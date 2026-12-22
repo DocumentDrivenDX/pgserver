@@ -94,6 +94,38 @@ def test_pg_ctl_start_timeout_exceeds_pg_ctl_wait(tmp_path, monkeypatch):
         f"timeout {timeout} fires before pg_ctl -w's own ~60s wait"
 
 
+def test_start_error_report_survives_unreadable_log(tmp_path, monkeypatch):
+    """A failed start must raise the original CalledProcessError even when the
+    server log cannot be read (here: a dangling symlink)."""
+    pgdata = tmp_path / 'pgdata'
+    pgdata.mkdir()
+    log = pgdata / 'log'
+    log.symlink_to(tmp_path / 'nowhere')
+
+    def fake_pg_ctl(args, **kwargs):
+        raise subprocess.CalledProcessError(1, 'pg_ctl')
+
+    class Dummy:
+        pass
+
+    dummy = Dummy()
+    dummy.pgdata = pgdata
+    dummy.log = log
+    dummy.system_user = None
+    dummy._postmaster_info = None
+    dummy.runtime_path = tmp_path / 'runtime'
+
+    monkeypatch.setattr(postgres_server_mod, 'pg_ctl', fake_pg_ctl)
+    monkeypatch.setattr(postgres_server_mod, 'find_suitable_socket_dir',
+                        lambda pgdata, runtime_path: pgdata)
+    monkeypatch.setattr(postgres_server_mod, 'PostmasterInfo',
+                        types.SimpleNamespace(read_from_pgdata=lambda pgdata: None))
+
+    with pytest.raises(subprocess.CalledProcessError) as excinfo:
+        postgres_server_mod.PostgresServer.ensure_postgres_running(dummy)
+    assert not isinstance(excinfo.value, FileNotFoundError)
+
+
 def test_leftover_cleanup_matches_exact_pgdata_only(tmp_path, monkeypatch):
     pgdata = tmp_path / 'pg-example'
     pgdata.mkdir()

@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Report the original startup error when the server log cannot be read: if `pg_ctl start`
+  fails or times out and PGDATA's log file is missing, unreadable, or not UTF-8, the logged
+  output now includes a `<log unreadable: ...>` note instead of raising a second exception
+  (`FileNotFoundError` and similar) that hid the real `CalledProcessError`/`TimeoutExpired`.
 - Stop treating `pg_dump` like `initdb` and `pg_ctl`: only `initdb` and `pg_ctl` require a
   data directory and get `-D` prepended. Passing `pgdata` to `pg_dump` is now rejected with an
   assertion instead of failing inside `pg_dump`, which has no `-D` option, so calls such as

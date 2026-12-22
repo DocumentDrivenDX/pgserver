@@ -20,6 +20,14 @@ if platform.system() != 'Windows':
 
 _logger = logging.getLogger('pgserver')
 
+
+def _log_text(log : Path) -> str:
+    """Return the server log contents, or a note describing why it is unreadable."""
+    try:
+        return log.read_text(errors="replace")
+    except OSError as e:
+        return f"<log unreadable: {e}>"
+
 if platform.system() != 'Windows':
     def resolve_root_socket_dir(socket_dir : Path, username : str) -> Path:
         import pwd
@@ -174,11 +182,11 @@ class PostgresServer:
                 pg_ctl(pg_ctl_args,pgdata=self.pgdata, user=self.system_user, timeout=120)
             except subprocess.CalledProcessError as err:
                 remove_private_socket_dir(socket_dir)
-                _logger.error(f"Failed to start server.\nShowing contents of postgres server log ({self.log.absolute()}) below:\n{self.log.read_text()}")
+                _logger.error(f"Failed to start server.\nShowing contents of postgres server log ({self.log.absolute()}) below:\n{_log_text(self.log)}")
                 raise err
             except subprocess.TimeoutExpired as err:
                 remove_private_socket_dir(socket_dir)
-                _logger.error(f"Timeout starting server.\nShowing contents of postgres server log ({self.log.absolute()}) below:\n{self.log.read_text()}")
+                _logger.error(f"Timeout starting server.\nShowing contents of postgres server log ({self.log.absolute()}) below:\n{_log_text(self.log)}")
                 raise err
 
             deadline = time.monotonic() + 120
