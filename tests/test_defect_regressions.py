@@ -5,6 +5,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import types
@@ -558,3 +559,57 @@ def test_postgres_bin_path_is_exported_from_package():
 
     assert hasattr(pgserver, 'POSTGRES_BIN_PATH')
     assert pgserver.POSTGRES_BIN_PATH == commands_mod.POSTGRES_BIN_PATH
+
+
+def _run_handle(pgdata, mode, statement=None):
+    code = (
+        "import sys, pgserver\n"
+        "mode = None if sys.argv[2] == 'None' else sys.argv[2]\n"
+        "with pgserver.get_server(sys.argv[1], cleanup_mode=mode) as s:\n"
+        "    if len(sys.argv) > 3:\n"
+        "        s.psql(sys.argv[3])\n"
+    )
+    args = [sys.executable, '-c', code, str(pgdata), str(mode)]
+    if statement:
+        args.append(statement)
+    subprocess.run(args, check=True)
+
+
+def _force_remove(pgdata):
+    if (pgdata / 'PG_VERSION').exists():
+        subprocess.run([str(postgres_server_mod.POSTGRES_BIN_PATH / 'pg_ctl'), '-w', '-m', 'immediate',
+                        'stop', '-D', str(pgdata)], check=False)
+    shutil.rmtree(pgdata, ignore_errors=True)
+
+
+def test_delete_after_none_in_another_process_keeps_data():
+    pgdata = make_traversable_tempdir(prefix='cleanup_floor_') / 'pgdata'
+    try:
+        _run_handle(pgdata, None, 'CREATE TABLE kept (id int); INSERT INTO kept VALUES (7);')
+        _run_handle(pgdata, 'delete')
+        assert pgdata.exists()
+        with pgserver.get_server(pgdata, cleanup_mode=None) as server:
+            assert '7' in server.psql('SELECT id FROM kept;')
+    finally:
+        _force_remove(pgdata)
+
+
+def test_delete_only_processes_still_remove_pgdata():
+    pgdata = make_traversable_tempdir(prefix='cleanup_floor_') / 'pgdata'
+    try:
+        _run_handle(pgdata, 'delete', 'CREATE TABLE t (id int);')
+        _run_handle(pgdata, 'delete')
+        assert not pgdata.exists()
+    finally:
+        _force_remove(pgdata)
+
+
+def test_malformed_cleanup_mode_file_keeps_data():
+    pgdata = make_traversable_tempdir(prefix='cleanup_floor_') / 'pgdata'
+    try:
+        _run_handle(pgdata, 'stop', 'CREATE TABLE kept (id int);')
+        (pgdata / '.cleanup_mode').write_text('garbage')
+        _run_handle(pgdata, 'delete')
+        assert pgdata.exists()
+    finally:
+        _force_remove(pgdata)
