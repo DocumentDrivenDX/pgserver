@@ -1,4 +1,4 @@
-"""Regression tests for ten PostgresServer defects (see CHANGELOG):
+"""Regression tests for eleven PostgresServer defects (see CHANGELOG):
 
 1. psql() must raise on a failing SQL statement instead of succeeding silently, even when
    a user startup file (psqlrc) turns ON_ERROR_STOP off.
@@ -24,6 +24,9 @@
 10. The pgvector make target must point at the extension module where pgvector actually
     installs it (lib/postgresql/vector with the platform suffix), so an up-to-date build
     is not rebuilt on every make.
+11. A failed server start must report the original pg_ctl error even when the server log
+    cannot be read (missing, unreadable, or not UTF-8); the log text becomes a note instead
+    of raising a second exception over the startup failure.
 """
 import contextlib
 import os
@@ -128,6 +131,38 @@ def test_pg_ctl_start_timeout_exceeds_pg_ctl_wait(tmp_path, monkeypatch):
     timeout = calls['timeout']
     assert timeout is None or timeout >= 60, \
         f"timeout {timeout} fires before pg_ctl -w's own ~60s wait"
+
+
+def test_start_error_report_survives_unreadable_log(tmp_path, monkeypatch):
+    """A failed start must raise the original CalledProcessError even when the
+    server log cannot be read (here: a dangling symlink)."""
+    pgdata = tmp_path / 'pgdata'
+    pgdata.mkdir()
+    log = pgdata / 'log'
+    log.symlink_to(tmp_path / 'nowhere')  # dangling: reading raises FileNotFoundError
+
+    def fake_pg_ctl(args, **kwargs):
+        raise subprocess.CalledProcessError(1, 'pg_ctl')
+
+    class Dummy:
+        pass
+
+    dummy = Dummy()
+    dummy.pgdata = pgdata
+    dummy.log = log
+    dummy.system_user = None
+    dummy._postmaster_info = None
+    dummy.runtime_path = tmp_path / 'runtime'
+
+    monkeypatch.setattr(postgres_server_mod, 'pg_ctl', fake_pg_ctl)
+    monkeypatch.setattr(postgres_server_mod, 'find_suitable_socket_dir',
+                        lambda pgdata, runtime_path: pgdata)
+    monkeypatch.setattr(postgres_server_mod, 'PostmasterInfo',
+                        types.SimpleNamespace(read_from_pgdata=lambda pgdata: None))
+
+    with pytest.raises(subprocess.CalledProcessError) as excinfo:
+        postgres_server_mod.PostgresServer.ensure_postgres_running(dummy)
+    assert not isinstance(excinfo.value, FileNotFoundError)
 
 
 def test_leftover_cleanup_matches_exact_pgdata_only(tmp_path, monkeypatch):
