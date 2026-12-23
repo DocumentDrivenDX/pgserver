@@ -1,4 +1,3 @@
-"""Discover stable minor releases from PostgreSQL and verify source before pinning."""
 import argparse
 from datetime import date
 import hashlib
@@ -51,7 +50,6 @@ def source_checksum(version):
 
 
 def pending_majors(config):
-    """Majors whose pinned distribution version is not on PyPI yet (HTTP 404 only)."""
     pending = []
     for major, entry in config['postgres'].items():
         url = f"https://pypi.org/pypi/{entry['distribution']}/{entry['package_version']}/json"
@@ -67,7 +65,6 @@ def pending_majors(config):
 
 
 def update_config(config, latest, checksum):
-    # Work on a copy; no partial pin updates if any source validation fails.
     result = json.loads(json.dumps(config))
     changed = []
     for major, entry in result['postgres'].items():
@@ -86,7 +83,6 @@ def update_config(config, latest, checksum):
 
 
 def save_config(root, config):
-    # Keep default source/package metadata in sync with the default PG18 entry.
     pg = config['postgres']['18']
     vector = config['pgvector']
     makefile = root / 'pgbuild/Makefile'
@@ -106,7 +102,6 @@ def save_config(root, config):
             f"| {entry['version']} | `{entry['distribution']}` | `{entry['package_version']}` | {vector['version']} |", readme_text, flags=re.M)
         if count != 1:
             raise ValueError(f'Missing README version row for PostgreSQL {major}')
-    # Validation is complete before any repository file is written.
     (root / 'build-versions.json').write_text(json.dumps(config, indent=2) + '\n')
     makefile.write_text(text)
     project.write_text(project_text)
@@ -130,8 +125,6 @@ def main():
     result, changed = update_config(config, latest, source_checksum)
     if changed:
         save_config(args.root, result)
-    # Public scheduled workflows are disabled after 60 days without repository
-    # activity; keep a monthly verification receipt between quarterly releases.
     state_path = args.root / '.github/postgres-update-state.json'
     today = date.today()
     state = json.loads(state_path.read_text()) if state_path.exists() else {}

@@ -74,17 +74,14 @@ class GoArchiveChecksums(unittest.TestCase):
             sums = root / "SHA256SUMS"
             sums.write_text(f"{digest}  {name}\n", encoding="utf-8")
 
-            # Directory packaging requires all three targets.
             with self.assertRaisesRegex(ValueError, "missing cp311 wheels"):
                 packager.package(root, output=out)
 
-            # Corrupt wheel digest is rejected.
             bad_sums = root / "BAD_SUMS"
             bad_sums.write_text(f"{'a' * 64}  {name}\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "does not match its SHA256SUMS digest"):
                 packager.package(root / name, checksums=bad_sums, output=out)
 
-            # Unaudited PostgreSQL minor version is rejected.
             name_188 = "pgserver_pg18-18.8.0-cp311-cp311-macosx_14_0_arm64.whl"
             digest_188 = _make_wheel(root / name_188, "darwin_arm64", version="18.8")
             sums_188 = root / "SUMS_188"
@@ -97,8 +94,6 @@ class GoArchiveChecksums(unittest.TestCase):
             root = Path(folder)
             out = root / "out"
             name = "pgserver_pg18-18.7.0-cp311-cp311-macosx_14_0_arm64.whl"
-            # "PostgreSQL 18.7 files " appears verbatim in THIRD-PARTY.txt, so a
-            # substring check alone would accept this malformed version.
             digest = _make_wheel(root / name, "darwin_arm64", version="18.7 files")
             sums = root / "SHA256SUMS"
             sums.write_text(f"{digest}  {name}\n", encoding="utf-8")

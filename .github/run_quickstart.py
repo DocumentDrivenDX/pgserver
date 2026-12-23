@@ -1,4 +1,3 @@
-"""Run the README quickstart: the python block between <!-- quickstart --> markers."""
 import argparse
 import re
 import subprocess

@@ -63,7 +63,6 @@ def extract(target, assets, tree, source, manifest):
 
 
 def llvm_tool(name):
-    """Find a LLVM tool installed outside PATH, e.g. /usr/lib/llvm-18/bin/llvm-otool."""
     candidates = []
     for bin_dir in Path("/usr/lib").glob("llvm-*/bin"):
         tool = bin_dir / name

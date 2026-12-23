@@ -1,4 +1,3 @@
-"""Remove build-prefix loader paths before packaging native executables/libraries."""
 from pathlib import Path
 import os
 import platform
@@ -22,7 +21,6 @@ for path in files:
                 subprocess.run(['install_name_tool', '-change', dependency, '@loader_path/' + relative, str(path)], check=True)
         subprocess.run(['codesign', '--force', '--sign', '-', str(path)], check=True)
     elif platform.system() == 'Linux' and magic == b'\x7fELF':
-        # Keep PostgreSQL's bundled libpq available after installation to another prefix.
         relative = os.path.relpath(root / 'lib', path.parent)
         rpath = '$ORIGIN' if relative == '.' else '$ORIGIN/' + relative
         subprocess.run(['patchelf', '--set-rpath', rpath, str(path)], check=True)
