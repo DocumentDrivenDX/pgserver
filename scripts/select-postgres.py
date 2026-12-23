@@ -1,4 +1,3 @@
-"""Select a pinned major's source and wheel identity in a clean checkout."""
 import json
 from pathlib import Path
 import re

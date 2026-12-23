@@ -96,8 +96,6 @@ def test_pg_ctl_start_timeout_exceeds_pg_ctl_wait(tmp_path, monkeypatch):
 
 
 def test_start_error_report_survives_unreadable_log(tmp_path, monkeypatch):
-    """A failed start must raise the original CalledProcessError even when the
-    server log cannot be read (here: a dangling symlink)."""
     pgdata = tmp_path / 'pgdata'
     pgdata.mkdir()
     log = pgdata / 'log'
@@ -381,7 +379,6 @@ def test_unix_socket_uri_includes_port(tmp_path):
 
 
 def test_get_uri_percent_encodes_database_name(tmp_path):
-    """A database name with reserved characters must stay intact inside the URI."""
     name = 'a b?c%41'
 
     lines = ['99999999', str(tmp_path / 'pgdata'), '0', '5433', str(tmp_path / 'sock'), '', '', 'ready']
@@ -552,9 +549,6 @@ def test_missing_user_on_macos_raises_instead_of_calling_useradd(monkeypatch):
 
 
 def test_postgres_bin_path_is_exported_from_package():
-    """UPSTREAM-README documents `pgserver.POSTGRES_BIN_PATH` as part of the caller API,
-    so the attribute must be reachable from the package itself, not only from the
-    private `_commands` module."""
     import pgserver._commands as commands_mod
 
     assert hasattr(pgserver, 'POSTGRES_BIN_PATH')

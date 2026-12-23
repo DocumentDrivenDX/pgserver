@@ -22,7 +22,6 @@ _logger = logging.getLogger('pgserver')
 
 
 def _log_text(log : Path) -> str:
-    """Return the server log contents, or a note describing why it is unreadable."""
     try:
         return log.read_text(errors="replace")
     except OSError as e:
@@ -45,7 +44,6 @@ _MODE_RANK = {None: 0, 'stop': 1, 'delete': 2}
 
 
 def _stored_cleanup_mode(pgdata : Path) -> Optional[str]:
-    """Returns the mode recorded in pgdata/.cleanup_mode: 'absent' if unreadable, None if malformed."""
     try:
         value = (pgdata / '.cleanup_mode').read_text().strip()
     except OSError:
@@ -347,14 +345,7 @@ class PostgresServer:
 
 
 def get_server(pgdata : Union[Path,str] , cleanup_mode : Optional[str] = 'stop' ) -> PostgresServer:
-    """Returns a handle to the PostgreSQL server for pgdata, creating it if needed.
-
-    cleanup_mode: 'stop' stops the server when the last handle closes (default);
-    'delete' also removes pgdata; None leaves it running. The first handle in a process sets
-    that process's mode. A data directory kept by any process is kept: the most conservative mode
-    (None, then 'stop', then 'delete') recorded in pgdata applies, so an explicit 'delete' never
-    removes data another process asked to keep.
-    """
+    """Returns a handle to the PostgreSQL server for pgdata, creating it if needed."""
     if isinstance(pgdata, str):
         pgdata = Path(pgdata)
     pgdata = pgdata.expanduser().resolve()
