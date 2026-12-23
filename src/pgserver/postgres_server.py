@@ -52,7 +52,6 @@ def _stored_cleanup_mode(pgdata : Path) -> Optional[str]:
 
 
 class PostgresServer:
-    """Provides a common interface for interacting with a server."""
     import platformdirs
     import fasteners
 
@@ -109,7 +108,6 @@ class PostgresServer:
         return self.get_postmaster_info().pid
 
     def get_uri(self, database : Optional[str] = None) -> str:
-        """Returns a connection string for the postgresql server."""
         return self.get_postmaster_info().get_uri(database=database)
 
     def ensure_pgdata_inited(self) -> None:
