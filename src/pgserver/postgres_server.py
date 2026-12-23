@@ -143,7 +143,10 @@ class PostgresServer:
                             pass
                         if proc.is_running():
                             proc.kill()
-                        assert not proc.is_running()
+                            try:
+                                proc.wait(10)
+                            except psutil.TimeoutExpired:
+                                raise RuntimeError(f'leftover postgres pid {proc.pid} did not exit')
 
             initdb(['--auth=trust', '--auth-local=trust', '--encoding=utf8', '-U', self.postgres_user], pgdata=self.pgdata,
                     user=self.system_user)

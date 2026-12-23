@@ -40,10 +40,16 @@ def test_psql_ignores_startup_file_with_on_error_stop_off(tmp_path, monkeypatch)
 
 
 class _FakeProc:
-    def __init__(self, pid : int, cmdline : list):
+    """Leftover postgres process whose signal delivery is asynchronous: is_running()
+    stays true after kill() until wait() reaps it; never_exits models a process
+    that ignores every signal."""
+    def __init__(self, pid : int, cmdline : list, never_exits : bool = False):
         self.pid = pid
         self.info = {'name': 'postgres', 'cmdline': cmdline}
         self.terminated = False
+        self.killed = False
+        self.never_exits = never_exits
+        self._alive = True
 
     def as_dict(self, attrs=None):
         return {'name': self.info['name'], 'pid': self.pid, 'cmdline': self.info['cmdline']}
@@ -51,11 +57,17 @@ class _FakeProc:
     def terminate(self):
         self.terminated = True
 
+    def kill(self):
+        self.killed = True
+
     def wait(self, timeout):
-        pass
+        if self.never_exits:
+            raise psutil.TimeoutExpired('postgres', timeout)
+        if self.killed:
+            self._alive = False
 
     def is_running(self):
-        return not self.terminated
+        return self._alive
 
 
 def test_pg_ctl_start_timeout_exceeds_pg_ctl_wait(tmp_path, monkeypatch):
@@ -157,6 +169,60 @@ def test_leftover_cleanup_matches_exact_pgdata_only(tmp_path, monkeypatch):
         "a server on a different directory with a prefix-similar name must not be killed"
     assert exact_proc.terminated, "a leftover server on the exact pgdata must be killed"
     assert initdb_calls == [pgdata], "initialization proceeds after the leftover sweep"
+
+
+def _sweep_leftover(pgdata, proc, monkeypatch, initdb_calls):
+    def fake_initdb(args, pgdata=None, user=None):
+        initdb_calls.append(pgdata)
+
+    monkeypatch.setattr(os, 'geteuid', lambda: 501)
+    monkeypatch.setattr(postgres_server_mod, 'psutil',
+                        types.SimpleNamespace(process_iter=lambda attrs=None: iter([proc]),
+                                             TimeoutExpired=psutil.TimeoutExpired))
+    monkeypatch.setattr(postgres_server_mod, 'initdb', fake_initdb)
+
+    class Dummy:
+        pass
+
+    dummy = Dummy()
+    dummy.pgdata = pgdata
+    dummy.system_user = None
+    dummy.postgres_user = 'postgres'
+
+    postgres_server_mod.PostgresServer.ensure_pgdata_inited(dummy)
+
+
+def test_leftover_sweep_waits_after_kill_before_initdb(tmp_path, monkeypatch):
+    """SIGKILL is asynchronous: an unreaped leftover reports running until waited on,
+    so the sweep must wait after kill instead of asserting it is gone."""
+    pgdata = tmp_path / 'pgdata'
+    pgdata.mkdir()
+    leftover = _FakeProc(4444, ['/usr/local/pgsql/bin/postgres', '-D', str(pgdata)])
+    initdb_calls = []
+
+    _sweep_leftover(pgdata, leftover, monkeypatch, initdb_calls)
+
+    assert leftover.killed, "the leftover must be killed"
+    assert not leftover.is_running(), "the sweep must reap the leftover with wait after kill"
+    assert initdb_calls == [pgdata], "initialization proceeds once the leftover is reaped"
+
+
+def test_leftover_sweep_raises_when_leftover_never_exits(tmp_path, monkeypatch):
+    """A leftover that survives kill must surface as RuntimeError naming its pid,
+    never as a bare AssertionError from an unwaited liveness check."""
+    pgdata = tmp_path / 'pgdata'
+    pgdata.mkdir()
+    leftover = _FakeProc(4545, ['/usr/local/pgsql/bin/postgres', '-D', str(pgdata)],
+                         never_exits=True)
+    initdb_calls = []
+
+    with pytest.raises(RuntimeError) as excinfo:
+        _sweep_leftover(pgdata, leftover, monkeypatch, initdb_calls)
+
+    message = str(excinfo.value)
+    assert '4545' in message and 'did not exit' in message, \
+        f"the error must name the surviving pid, got: {message}"
+    assert initdb_calls == [], "initialization must not run while a leftover survives"
 
 @pytest.mark.parametrize('name, datadir, expected', [
     ('postgres', 'pgdata', 'running'),
