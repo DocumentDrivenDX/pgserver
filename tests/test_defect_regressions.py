@@ -41,9 +41,6 @@ def test_psql_ignores_startup_file_with_on_error_stop_off(tmp_path, monkeypatch)
 
 
 class _FakeProc:
-    """Leftover postgres process whose signal delivery is asynchronous: is_running()
-    stays true after kill() until wait() reaps it; never_exits models a process
-    that ignores every signal."""
     def __init__(self, pid : int, cmdline : list, never_exits : bool = False):
         self.pid = pid
         self.info = {'name': 'postgres', 'cmdline': cmdline}
@@ -194,8 +191,6 @@ def _sweep_leftover(pgdata, proc, monkeypatch, initdb_calls):
 
 
 def test_leftover_sweep_waits_after_kill_before_initdb(tmp_path, monkeypatch):
-    """SIGKILL is asynchronous: an unreaped leftover reports running until waited on,
-    so the sweep must wait after kill instead of asserting it is gone."""
     pgdata = tmp_path / 'pgdata'
     pgdata.mkdir()
     leftover = _FakeProc(4444, ['/usr/local/pgsql/bin/postgres', '-D', str(pgdata)])
@@ -209,8 +204,6 @@ def test_leftover_sweep_waits_after_kill_before_initdb(tmp_path, monkeypatch):
 
 
 def test_leftover_sweep_raises_when_leftover_never_exits(tmp_path, monkeypatch):
-    """A leftover that survives kill must surface as RuntimeError naming its pid,
-    never as a bare AssertionError from an unwaited liveness check."""
     pgdata = tmp_path / 'pgdata'
     pgdata.mkdir()
     leftover = _FakeProc(4545, ['/usr/local/pgsql/bin/postgres', '-D', str(pgdata)],
@@ -731,8 +724,6 @@ def test_malformed_cleanup_mode_file_keeps_data():
 
 
 def test_registered_handle_with_shifted_create_time_counts_live():
-    """psutil create_time() re-reads boot_time() each call, so a system clock step
-    shifts it for a live process; a small shift must not mark the handle dead."""
     current = psutil.Process().create_time()
     assert registered_pid_is_live([os.getpid(), current - 5]) is True
     assert registered_pid_is_live([os.getpid(), current + 5]) is True
