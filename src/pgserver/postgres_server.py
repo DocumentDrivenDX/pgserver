@@ -12,7 +12,7 @@ import threading
 import time
 
 from ._commands import POSTGRES_BIN_PATH, initdb, pg_ctl
-from .utils import find_suitable_port, find_suitable_socket_dir, DiskList, PostmasterInfo, process_is_running, remove_private_socket_dir
+from .utils import find_suitable_port, find_suitable_socket_dir, DiskList, PostmasterInfo, entry_pid, registered_pid_is_live, remove_private_socket_dir
 
 if platform.system() != 'Windows':
     from .utils import (ensure_user_exists, ensure_folder_permissions, ensure_user_can_traverse,
@@ -244,15 +244,15 @@ class PostgresServer:
                 self._closed = True
                 return
 
-            registered_pids = self.global_process_id_list.get()
-            pids = [pid for pid in registered_pids
-                    if pid != self._owner_pid and process_is_running(pid)]
-            if registered_pids:
-                self.global_process_id_list.put(pids)
+            registered_handles = self.global_process_id_list.get()
+            live_handles = [entry for entry in registered_handles
+                    if entry_pid(entry) != self._owner_pid and registered_pid_is_live(entry)]
+            if registered_handles:
+                self.global_process_id_list.put(live_handles)
             del self._handles[self._handle_key]
             self._closed = True
-            _logger.info(f"exiting {os.getpid()} remaining {pids=}")
-            if pids or self._owner_pid not in registered_pids:
+            _logger.info(f"exiting {os.getpid()} remaining {live_handles=}")
+            if live_handles or self._owner_pid not in [entry_pid(entry) for entry in registered_handles]:
                 return
 
             _logger.info(f"cleaning last handle for server: {self.pgdata}")

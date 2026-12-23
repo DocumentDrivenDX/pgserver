@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- Treat handles registered by older releases as dead: an entry in the global handle list that
+  is a bare PID (the format used before create_time was stored alongside it) no longer counts
+  as a live process during cleanup, and such stale entries are refreshed when the owning
+  process registers again. create_time comparisons now tolerate a 60-second drift, so a system
+  clock step (NTP, VM resume) cannot make a live server look dead.
 - Keep data another process asked to keep: each handle records its cleanup mode in
   `PGDATA/.cleanup_mode` (None, then `stop`, then `delete`, most conservative wins) and the
   last handle to close applies the more conservative of its own mode and the recorded one, so a
