@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Return from `stop` cleanup only after the postmaster process has exited: `pg_ctl -w stop`
+  reports success once `postmaster.pid` is removed, which happens shortly before the process
+  exits. Cleanup now waits up to 10 s for the exit and raises `RuntimeError` on timeout.
 - Treat handles registered by older releases as dead: an entry in the global handle list that
   is a bare PID (the format used before create_time was stored alongside it) no longer counts
   as a live process during cleanup, and such stale entries are refreshed when the owning

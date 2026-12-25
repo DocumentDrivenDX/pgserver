@@ -17,6 +17,7 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 
 from .conftest import make_traversable_tempdir, traversable_tmpdir
 
@@ -513,6 +514,19 @@ def test_multiprocess_shared(template_pgdata):
             assert not process_is_running(server_pid_parent)
     finally:
         _kill_server(pid)
+
+def test_stop_returns_after_postmaster_exits(template_pgdata, monkeypatch):
+    with traversable_tmpdir() as tmpdir:
+        _copy_pgdata(template_pgdata, tmpdir)
+        with pgserver.get_server(tmpdir) as pg:
+            process = pg.get_postmaster_info().process
+            delayed_exit = threading.Timer(0.5, process.terminate)
+            monkeypatch.setattr(pgserver.postgres_server, 'pg_ctl', lambda *args, **kwargs: delayed_exit.start())
+        try:
+            assert not process_is_running(process.pid)
+        finally:
+            delayed_exit.join()
+            _kill_server(process)
 
 def test_cleanup_after_handle_process_is_killed(template_pgdata):
     with traversable_tmpdir() as tmpdir:

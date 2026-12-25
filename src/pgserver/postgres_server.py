@@ -12,7 +12,7 @@ import threading
 import time
 
 from ._commands import POSTGRES_BIN_PATH, initdb, pg_ctl
-from .utils import find_suitable_port, find_suitable_socket_dir, DiskList, PostmasterInfo, entry_pid, registered_pid_is_live, remove_private_socket_dir
+from .utils import find_suitable_port, find_suitable_socket_dir, DiskList, PostmasterInfo, entry_pid, process_is_running, registered_pid_is_live, remove_private_socket_dir
 
 if platform.system() != 'Windows':
     from .utils import (ensure_user_exists, ensure_folder_permissions, ensure_user_can_traverse,
@@ -310,6 +310,13 @@ class PostgresServer:
                                 pass
                             except psutil.AccessDenied:
                                 stuck.append(proc)
+                    else:
+                        deadline = time.monotonic() + 10
+                        while process_is_running(process.pid):
+                            if time.monotonic() > deadline:
+                                raise RuntimeError(f'postmaster pid {process.pid} did not exit within 10 s '
+                                                   f'after stopping {self.pgdata}; log: {self.log}')
+                            time.sleep(0.01)
 
                 remove_private_socket_dir(self._postmaster_info.socket_dir)
 
