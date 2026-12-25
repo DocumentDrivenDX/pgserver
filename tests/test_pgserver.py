@@ -189,7 +189,23 @@ def test_cleanup_shared_handles(template_pgdata):
                 assert _check_server(second) == pid
 
             assert not process_is_running(pid)
-            assert not first.pgdata.exists()
+            assert first.pgdata.exists()
+        finally:
+            first.cleanup()
+            _kill_server(pid)
+
+def test_cleanup_shared_handles_keep_data(template_pgdata):
+    with traversable_tmpdir() as tmpdir:
+        _copy_pgdata(template_pgdata, tmpdir)
+        first = pgserver.get_server(tmpdir, cleanup_mode='delete')
+        pid = first.get_pid()
+        try:
+            with pgserver.get_server(tmpdir, cleanup_mode=None):
+                pass
+            first.cleanup()
+
+            assert process_is_running(pid)
+            assert first.pgdata.exists()
         finally:
             first.cleanup()
             _kill_server(pid)
