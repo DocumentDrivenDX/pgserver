@@ -82,15 +82,15 @@ class PostgresServer:
         self._closed = False
         self._owner_pid = os.getpid()
         self._handle_key = (self.pgdata, self._owner_pid)
+        assert cleanup_mode in [None, 'stop', 'delete']
 
         with self._thread_lock, self._lock:
             handles = self._handles.get(self._handle_key)
             if handles:
-                self.cleanup_mode = handles[0].cleanup_mode
                 self._postmaster_info = handles[0]._postmaster_info
+                self._record_cleanup_mode()
                 handles.append(self)
             else:
-                assert cleanup_mode in [None, 'stop', 'delete']
                 self.pgdata.mkdir(exist_ok=True)
                 self.ensure_pgdata_inited()
                 self.ensure_postgres_running()
@@ -353,7 +353,12 @@ class PostgresServer:
 
 
 def get_server(pgdata : Union[Path,str] , cleanup_mode : Optional[str] = 'stop' ) -> PostgresServer:
-    """Returns a handle to the PostgreSQL server for pgdata, creating it if needed."""
+    """Returns a handle to the PostgreSQL server for pgdata, creating it if needed.
+
+    A data directory kept by any handle is kept: the most conservative cleanup_mode of all handles
+    opened on it, in this process or another (None, then 'stop', then 'delete'), applies, so
+    'delete' never removes data another handle asked to keep.
+    """
     if isinstance(pgdata, str):
         pgdata = Path(pgdata)
     pgdata = pgdata.expanduser().resolve()

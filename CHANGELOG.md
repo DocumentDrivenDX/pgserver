@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Apply the most conservative cleanup mode (None, then `stop`, then `delete`) among handles in one
+  process too, as between processes: the first handle's mode no longer wins.
 - Return from `stop` cleanup only after the postmaster process has exited: `pg_ctl -w stop`
   reports success once `postmaster.pid` is removed, which happens shortly before the process
   exits. Cleanup now waits up to 10 s for the exit and raises `RuntimeError` on timeout.
